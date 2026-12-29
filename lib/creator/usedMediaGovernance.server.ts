@@ -1,4 +1,5 @@
 import "server-only";
+import { withCurrentCreatorResearchGovernance } from "./historicalResearchProtection";
 
 import type { CreatorEvidenceGovernanceReport } from "./evidenceGovernance";
 import {
@@ -64,11 +65,11 @@ export async function resolveCreatorProjectUsedMediaGovernance(input: {
   );
   const productionPackage = creatorProjectProductionPackage(input.project);
 
-  return createCreatorUsedMediaGovernanceResult({
+  return withCurrentCreatorResearchGovernance(input.project, createCreatorUsedMediaGovernanceResult({
     productionPackage,
     media,
     syntheticDisclosurePresent: creatorSyntheticDisclosurePresent(productionPackage),
-  });
+  }));
 }
 
 export function creatorGovernanceExportBlockResponse(report: CreatorEvidenceGovernanceReport) {

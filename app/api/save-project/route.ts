@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { createHistoricalResearchPreservationEnvelope } from "@/lib/creator/historicalResearchProtection";
 import {
   authenticateRequest,
   AuthenticationError,
@@ -149,30 +150,26 @@ async function handleSaveProjectRequest(
       persistedCreatorStateAuthority.script &&
       isCreatorScriptHistoricalResearchOnly(persistedCreatorStateAuthority.script) && !trustedContext,
     );
-    if (historicalResearchLocked && persistedCreatorProject) {
-      // An approved historical script remains readable, not writable scientific
-      // authority. Preserve its exact serialized snapshot, legacy columns and
-      // final media; no autosave may silently clear or reconstruct it.
-      const savedState = readCreatorProjectState(persistedCreatorProject);
-      const protectedFields: Array<[string, unknown]> = [
-        ["creatorProjectState", savedState],
-        ["scenes", persistedCreatorProject.scenes],
-        ["refinedCreatorScenes", persistedCreatorProject.refined_creator_scenes],
-        ["creatorProductionPackage", persistedCreatorProject.creator_production_package],
-        ["creatorMentorResult", persistedCreatorProject.creator_mentor_result],
-        ["youtubeMetadataResult", persistedCreatorProject.youtube_metadata],
-        ["youtubeThumbnailResult", persistedCreatorProject.youtube_thumbnail],
-        ["exportedMovieUrl", persistedCreatorProject.exported_movie_url],
-        ["exportSignature", persistedCreatorProject.export_signature],
-      ];
-      if (has("creatorScriptMutation") || protectedFields.some(([name, original]) =>
-        has(name) && JSON.stringify(body[name]) !== JSON.stringify(original)
-      )) {
+    if (historicalResearchLocked && persistedCreatorProject && projectId) {
+      // A historical autosave cannot rewrite content, shadow columns, media
+      // references or final outputs. Only exact preservation/title/navigation
+      // under the existing owner and revision CAS is allowed.
+      if (!expectedUpdatedAt || persistedCreatorProject.updated_at !== expectedUpdatedAt) {
+        return NextResponse.json({ error: "Project revision is stale or missing.", code: "PROJECT_SAVE_CONFLICT" }, { status: 409 });
+      }
+      const preservation = createHistoricalResearchPreservationEnvelope(persistedCreatorProject, body);
+      if (!preservation.ok) {
         return NextResponse.json({
           error: "Historical script content remains accessible, but production or script changes require current source revalidation.",
           code: "CREATOR_LEGACY_RESEARCH_REVALIDATION_REQUIRED",
         }, { status: 409 });
       }
+      const result = await services.projectRepository.saveForOwner({
+        projectId, ownerUserId: principal.id, childId: null, flowType: "creator_lab",
+        ...(hasTitle ? { title } : {}),
+        exportedMovieResult: preservation.envelope, expectedUpdatedAt,
+      });
+      return NextResponse.json({ success: true, ...result, mediaReferenceSync: "ok" });
     }
     // Durable final export always starts with canonical Creator state. Its absence
     // after installation must never be treated as permission to recreate it from an editor.

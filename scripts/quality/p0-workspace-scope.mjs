@@ -314,6 +314,15 @@ const CANONICAL_R4_RECONCILIATION_FILE_HASHES = Object.freeze({
   "supabase/migrations/20261213090000_creator_editorial_journal_transactions_v1.sql": "f5d8200cd2e7c5993431b444dbe2e033bd55e7d6ac9baeb71c4ee3723324f50b",
   "vercel.json": "d4a4143c5c888ac18e12f716a761f913a58af12f955666b593d511609645444a"
 });
+// Exact Step193/194 historical preservation candidate: no new path exemptions.
+const CANONICAL_HISTORICAL_PRESERVATION_FILE_HASHES = Object.freeze({
+  "app/api/save-project/route.ts": "66e0571b9527b29647ec26874015fc14d939e9030ad7ee4b04a8d3f50a57339e",
+  "lib/creator/evidenceGovernance.ts": "7799dac74405a1f65443b630c6b3997e77f9f94e49a950f42150d32da68bd8fc",
+  "lib/creator/historicalResearchProtection.ts": "b2084c18bc8c5498fe8149577168ecd0142a050ae37e2c41eddf9ca984c84f9f",
+  "lib/creator/usedMediaGovernance.server.ts": "239455b5ad30a724c449805050be0dafb355c9782437bdd72e4acad5172a33db",
+  "scripts/creator-historical-research-preservation-test.mjs": "7d051df28e6d8fb00cc36a34a4a6aaadb6fd75ee2ca4505c52cb9aaa1a92fe13",
+  "scripts/creator-pr45-historical-compat-test.mjs": "6fc4e2e88ad7325487595fa1eba2bb520e06e7582ff11e1586680ca6487fed9a",
+});
 // Original 11 gate-only paths, unchanged. All extraction/safety/reconciliation
 // additions are exact content pins above, never new prefixes or exemptions.
 export const GATE_FILES = Object.freeze([
@@ -389,7 +398,8 @@ export function unreviewedWorkspacePaths(paths, allowed, prefixes = [], options 
     const candidateEconomicActivation = M2_ECONOMIC_ACTIVATION_FILE_HASHES[file];
     const candidateCanonicalRegression = CANONICAL_REGRESSION_RECONCILIATION_FILE_HASHES[file];
     const candidateR4Reconciliation = CANONICAL_R4_RECONCILIATION_FILE_HASHES[file];
-    if (expected || reviewedReplacement || reviewedEvidenceRecovery || reviewedClaimGrounding || reviewedLegacyDraftRecovery || reviewedRequiredSourcePassages || reviewedRequiredSourceBuild || reviewedM2ClaimOrigin || reviewedM2SourceIdentity || reviewedM2PrefreezeGrounding || reviewedM2EditorialCapacity || reviewedM2EditorialRequiredSupport || reviewedM2SourceBoundEvidence || reviewedM2ScientificV2Offline || reviewedM2ScientificSupervisor || reviewedM2DependencyRemediation || reviewedM2HtmlCaptureV2 || reviewedExpandedSprint || reviewedFocusedClosure || reviewedCap12 || reviewedToolingRemediation || candidateCap24R3 || candidateBudgetClosure || candidateEconomicActivation || candidateCanonicalRegression || candidateR4Reconciliation) {
+    const candidateHistoricalPreservation = CANONICAL_HISTORICAL_PRESERVATION_FILE_HASHES[file];
+    if (expected || reviewedReplacement || reviewedEvidenceRecovery || reviewedClaimGrounding || reviewedLegacyDraftRecovery || reviewedRequiredSourcePassages || reviewedRequiredSourceBuild || reviewedM2ClaimOrigin || reviewedM2SourceIdentity || reviewedM2PrefreezeGrounding || reviewedM2EditorialCapacity || reviewedM2EditorialRequiredSupport || reviewedM2SourceBoundEvidence || reviewedM2ScientificV2Offline || reviewedM2ScientificSupervisor || reviewedM2DependencyRemediation || reviewedM2HtmlCaptureV2 || reviewedExpandedSprint || reviewedFocusedClosure || reviewedCap12 || reviewedToolingRemediation || candidateCap24R3 || candidateBudgetClosure || candidateEconomicActivation || candidateCanonicalRegression || candidateR4Reconciliation || candidateHistoricalPreservation) {
       try {
         const target = path.join(root, file);
         if (!fs.lstatSync(target).isFile() || !fs.realpathSync(target).startsWith(root + path.sep)) return true;
@@ -414,7 +424,8 @@ export function unreviewedWorkspacePaths(paths, allowed, prefixes = [], options 
              workingHash !== candidateBudgetClosure &&
              workingHash !== candidateEconomicActivation &&
              workingHash !== candidateCanonicalRegression &&
-             workingHash !== candidateR4Reconciliation) return true;
+             workingHash !== candidateR4Reconciliation &&
+             workingHash !== candidateHistoricalPreservation) return true;
         // A reviewed working file must not hide a different staged candidate.
         const index = staged.has(file) ? execFileSync("git", ["show", `:${file}`], { ...gitOptions, encoding: undefined }) : null;
         return index !== null && createHash("sha256").update(index).digest("hex") !== workingHash;

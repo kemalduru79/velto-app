@@ -7,6 +7,7 @@ export type CreatorEvidenceGovernanceStatus = "blocked" | "review" | "ready";
 export type CreatorEvidenceGovernanceSeverity = "blocked" | "review";
 
 export type CreatorEvidenceGovernanceIssueCode =
+  | "RESEARCH_REVALIDATION_REQUIRED"
   | "UNSUPPORTED_CLAIM"
   | "MISSING_SOURCE"
   | "SOURCE_MISMATCH"
