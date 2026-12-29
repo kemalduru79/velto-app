@@ -13,7 +13,9 @@ import {issue44EvidenceFixture} from './fixtures/creator-issue-44-evidence.mjs';
 import {createResearchClaimEvidenceGraph} from '../lib/research/claimEvidenceGraph.ts';
 import {createEditorialScriptContext} from '../lib/research/editorialScriptContext.ts';
 import {parseCreatorProfile} from '../lib/creator/creatorProfile.ts';
-const decision=view=>({reviewId:view.reviewId,confirmed:true,excludedClaimIds:[],rationale:'Synthetic explicit review interaction; fixture authority only.',storyStructure:'geopolitical_fiction_2055_2075_v1'});
+const decision=view=>({reviewId:view.reviewId,confirmed:true,excludedClaimIds:[],
+ supportReview:(view.claims||[]).flatMap(claim=>claim.support.map(passage=>({claimId:claim.claimId,evidenceId:passage.evidenceId,verdict:'supports'}))),
+ rationale:'Synthetic explicit review interaction; fixture authority only.',storyStructure:'geopolitical_fiction_2055_2075_v1'});
 const pause=async f=>{const input={ownerId,buildId:f.repository.build.buildId};await f.runtime.advance(input);const view=await f.runtime.advance(input);assert.equal(view.state,'AUTHORITY_RESOLVED');assert(view.editorialReview);return view.editorialReview;};
 const request=(f,body,token='synthetic')=>f.api.post(new Request('http://fixture.local/api/creator-script-build',{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify(body)}));
 
@@ -58,7 +60,7 @@ const replay=generationInputFromCheckpoint(f.repository.build);
 assert.deepEqual(replay.sectionPlan,createCreatorScriptSectionBudgetPlan({targetDurationSec:540,language:'en',storyStructure:decision({reviewId:'unused'}).storyStructure}));
 assert.deepEqual(replay.editorialContext,script.grounding.context);
 assert.equal(createScriptPlannerGenerationGroundingGate(script.grounding.context).eligible,true);
-assert.equal(f.calls.generation,1);assert.equal(f.calls.repair,0);f.preservation();
+assert.equal(f.calls.generation,1);assert.equal(f.calls.repair,0);assert.equal(f.calls.semantic,1);f.preservation();
 assert.equal(f.repository.build.state,'ACCEPTED','draft must not claim project installation');
 const withoutFlag=await request(f,{action:'advance',buildId:f.repository.build.buildId,editorialReviewDecision:replay.editorialReviewDecision});
 assert.equal(withoutFlag.status,200);assert.equal(withoutFlag.body.disposition,'DRAFT_READY');f.preservation();
@@ -94,6 +96,24 @@ for(const kind of ['FORECAST','EDITORIAL_INFERENCE']){
  const response=await request(x,{action:'advance',buildId:x.repository.build.buildId,editorialReviewDecision:decision(view),draftOnly:true});
  assert.equal(response.status,422);assert.equal(x.calls.generation,0);x.preservation();
 }
+// Approval is bound to every exact claim/passage pair. Invalid selections are
+// removed from the generation projection and cannot count as factual coverage.
+for (const mode of ["unreviewed", "wrong_pair", "disputed", "no_valid_support"]) {
+ const fixture=await createIntegratedFixture(),view=await pause(fixture),review=decision(view);
+ const first=review.supportReview[0];
+ assert(first);
+ if(mode==="unreviewed")review.supportReview.pop();
+ if(mode==="wrong_pair")first.evidenceId="unreviewed-evidence";
+ if(mode==="disputed")first.verdict="disputed";
+ if(mode==="no_valid_support"){
+  review.supportReview.filter(item=>item.claimId===first.claimId).forEach(item=>item.verdict="unsupported");
+ }
+ const response=await request(fixture,{action:"advance",buildId:fixture.repository.build.buildId,editorialReviewDecision:review,draftOnly:true});
+ assert.equal(response.status,422,mode);
+ assert.equal(fixture.calls.generation,0,mode);
+ fixture.preservation();
+}
+
 const sparse=syntheticResearch();sparse.claims=sparse.claims.filter(c=>c.claimType==='THOUGHT_EXPERIMENT'||c.claimId==='synthetic-fact-0');sparse.links=sparse.links.filter(l=>l.claimId==='synthetic-fact-0');
 const thin=await createIntegratedFixture({research:sparse}),thinReview=await pause(thin);assert.equal(thinReview.fictionReadiness.eligible,false);assert(thinReview.fictionReadiness.reasonCodes.includes('insufficient_factual_foundation'));
 const thinResult=await request(thin,{action:'advance',buildId:thin.repository.build.buildId,editorialReviewDecision:decision(thinReview),draftOnly:true});assert.equal(thinResult.status,422);assert.equal(thin.calls.generation,0);thin.preservation();

@@ -39,14 +39,29 @@ type CreditRpcPayload = {
   idempotency_replay?: boolean;
 };
 
+// RPC bigint values must not be silently rounded or coerced into credits.
+// A rejected mutation response is not evidence that the RPC did not commit.
+function readLedgerCredits(value: unknown): number {
+  const parsed = typeof value === "string" && /^(0|[1-9][0-9]{0,15})$/.test(value)
+    ? Number(value)
+    : value;
+  if (typeof parsed !== "number" || !Number.isSafeInteger(parsed) || parsed < 0) {
+    throw new CreditEngineError(
+      "Kredi kayıt değeri güvenli tam sayı aralığında değil; işlem sonucu doğrulanamadı.",
+      "CREDIT_OPERATION_FAILED",
+    );
+  }
+  return parsed;
+}
+
 function mapAccount(account: CreditRpcPayload["account"]): CreditAccount {
   return {
     userId: account.user_id,
-    balanceCredits: Number(account.balance_credits),
-    reservedCredits: Number(account.reserved_credits),
-    availableCredits: Number(account.available_credits),
-    lifetimeGrantedCredits: Number(account.lifetime_granted_credits),
-    lifetimeUsedCredits: Number(account.lifetime_used_credits),
+    balanceCredits: readLedgerCredits(account.balance_credits),
+    reservedCredits: readLedgerCredits(account.reserved_credits),
+    availableCredits: readLedgerCredits(account.available_credits),
+    lifetimeGrantedCredits: readLedgerCredits(account.lifetime_granted_credits),
+    lifetimeUsedCredits: readLedgerCredits(account.lifetime_used_credits),
     updatedAt: account.updated_at,
   };
 }
@@ -60,8 +75,8 @@ function mapReservation(
     operationType: reservation.operation_type,
     provider: reservation.provider || undefined,
     referenceId: reservation.reference_id || undefined,
-    reservedCredits: Number(reservation.reserved_credits),
-    settledCredits: Number(reservation.settled_credits),
+    reservedCredits: readLedgerCredits(reservation.reserved_credits),
+    settledCredits: readLedgerCredits(reservation.settled_credits),
     status: reservation.status,
     idempotencyKey: reservation.idempotency_key,
     providerRequestId: reservation.provider_request_id || undefined,

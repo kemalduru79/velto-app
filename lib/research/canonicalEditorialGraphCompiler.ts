@@ -108,6 +108,7 @@ export function compileCanonicalEditorialGraph(input: {
   proposal: unknown | EditorialProposalV2;
   sources: readonly ResearchSource[];
   spanCatalog: readonly CanonicalEditorialEvidenceSpan[];
+  requireExactSource?: boolean;
 }): ResearchClaimEvidenceGraph {
   const proposal = normalizeEditorialProposalV2(input.proposal);
   const sources = input.sources
@@ -199,6 +200,10 @@ export function compileCanonicalEditorialGraph(input: {
           `CANONICAL_EDITORIAL_SPAN_NOT_FOUND:${selection.sourceId}:${selection.spanId}`,
         );
       }
+
+      // Strict Build V2 never transfers a proposed stance to a different
+      // document. Keep other independently selected passages for this claim.
+      if (input.requireExactSource && !exactSpan) continue;
 
       // spanId is server-owned, deterministic, and globally unique within the
       // frozen catalog. sourceId is redundant provider output. If both values

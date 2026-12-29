@@ -1,6 +1,10 @@
 import { createCreatorScriptBuildEditorialRecoveryContext, type CreatorScriptBuildEditorialRecoveryContext } from "./creatorScriptBuildEditorialAdjudicationRecovery.ts";
 import { createHash } from "node:crypto";
 import {
+  createEditorialGroundingInput, MATERIAL_GROUNDING_POLICY, projectEditorialGrounding, readEditorialOriginalTable, validateEditorialGrounding, mergeIsolatedEditorialGrounding, FIXED_EDITORIAL_RECOVERY_POLICY,
+  type CreatorScriptBuildEditorialGroundingExecutor,
+} from "./creatorScriptBuildEditorialGrounding.ts";
+import {
   canonicalCreatorScriptBuildJson,
   createCreatorScriptBuildCheckpointId,
   createCreatorScriptBuildFailure,
@@ -20,6 +24,8 @@ import {
 } from "../research/canonicalEditorialGraphCompiler.ts";
 import {
   createEditorialEvidenceSpanCatalog,
+  normalizeRequiredOriginalSourceReceipts,
+  type RequiredOriginalSourceReceipt,
   type EditorialEvidenceSpanCatalog,
 } from "../research/editorialEvidenceSpanCatalog.ts";
 import {
@@ -39,8 +45,10 @@ import type {
   ResearchSourceMetadataValue,
 } from "../research/sourceContract.ts";
 import type { ResearchClaimEvidenceGraph } from "../research/claimEvidenceGraph.ts";
+import { matchesPinnedHtmlCaptureUrl } from "../research/originalSourceRepresentation.ts";
 import {
   normalizeCreatorResearchIntent,
+  readRequiredOriginalSourceBlockPlans,
   type CreatorResearchIntent,
   type CreatorResearchIntentCoverage,
 } from "../research/creatorResearchIntent.ts";
@@ -59,7 +67,7 @@ export const CREATOR_SCRIPT_BUILD_STAGE_SEMANTIC_VERSION =
   "creator-script-build-stage-semantic-v1" as const;
 
 const RESEARCH_OPERATION_TYPE = "creator_research_orchestration_v2";
-const EDITORIAL_OPERATION_TYPE = "creator_editorial_proposal_v2";
+export const CREATOR_SCRIPT_BUILD_EDITORIAL_OPERATION_TYPE = "creator_editorial_proposal_v2" as const;
 const DEFAULT_MAX_RESULTS_PER_LANE = 5;
 
 const RESEARCH_LANE_PURPOSES = new Set([
@@ -114,6 +122,7 @@ export type CreatorScriptBuildResearchStageResult = Readonly<{
   sources: readonly ResearchSource[];
   lanes: readonly CreatorScriptBuildResearchLaneResult[];
   intentCoverage?: CreatorResearchIntentCoverage;
+  requiredOriginalSources?: readonly RequiredOriginalSourceReceipt[];
 }>;
 
 export type CreatorScriptBuildResearchExecutionInput = Readonly<{
@@ -137,6 +146,7 @@ export type CreatorScriptBuildEditorialExecutionInput = Readonly<{
     text: string;
     evidenceSpecificity: "concrete_observation" | "abstract_or_conceptual";
   }>>;
+  verifiedEvidenceInventory?: ReadonlyArray<Readonly<{ spanId: string; requiredSpanIds: readonly string[] }>>;
   researchIntent?: CreatorResearchIntent;
   researchIntentCoverage?: CreatorResearchIntentCoverage;
 }>;
@@ -175,6 +185,7 @@ export type CreatorScriptBuildResearchEditorialCoordinatorDependencies = Readonl
   }) => Promise<string | null>;
   executeResearch: CreatorScriptBuildResearchExecutor;
   executeEditorialProposal: CreatorScriptBuildEditorialProposalExecutor;
+  executeEditorialGrounding?: CreatorScriptBuildEditorialGroundingExecutor;
   now?: () => string;
 }>;
 
@@ -418,6 +429,9 @@ function normalizeResearchResult(value: unknown): CreatorScriptBuildResearchStag
     version: "0.19E2A-research-result-v1" as const,
     sources,
     lanes,
+    ...(raw.requiredOriginalSources !== undefined
+      ? { requiredOriginalSources: normalizeRequiredOriginalSourceReceipts(raw.requiredOriginalSources, sources) }
+      : {}),
     ...(raw.intentCoverage
       ? { intentCoverage: normalizeResearchIntentCoverage(raw.intentCoverage) }
       : {}),
@@ -467,11 +481,32 @@ function createSourceResearchPurposes(
   );
 }
 
+function createVerifiedEditorialInventory(
+  catalog: EditorialEvidenceSpanCatalog,
+  receipts: readonly RequiredOriginalSourceReceipt[],
+): CreatorScriptBuildEditorialExecutionInput["verifiedEvidenceInventory"] {
+  if (!receipts.length) return undefined;
+  const receiptsBySource = new Map(receipts.map(receipt => [receipt.sourceId, receipt]));
+  const verified = catalog.spans.flatMap(span => {
+    const block = receiptsBySource.get(span.sourceId)?.blocks.find(block =>
+      block.start === span.range.start && block.end === span.range.end);
+    return block ? [{ span, block }] : [];
+  });
+  return verified.flatMap(({ span }) => {
+    const notes = readEditorialOriginalTable(span.text)?.notes ?? [];
+    const linked = notes.flatMap(note => verified.filter(({ span: candidate, block }) =>
+      candidate.sourceId === span.sourceId && block.rawStart === note.start &&
+      block.rawEnd === note.end && block.sha256 === note.sha256).map(({ span }) => span.spanId));
+    return linked.length === notes.length ? [{ spanId: span.spanId, requiredSpanIds: linked }] : [];
+  });
+}
+
 function createEditorialExecutionMaterial(input: {
   snapshot: CreatorScriptBuildSnapshot;
   research: CreatorScriptBuildResearchStageResult;
 }) {
-  const spanCatalog = createEditorialEvidenceSpanCatalog(input.research.sources);
+  const spanCatalog = createEditorialEvidenceSpanCatalog(input.research.sources, input.research.requiredOriginalSources);
+  const verifiedEvidenceInventory = createVerifiedEditorialInventory(spanCatalog, input.research.requiredOriginalSources ?? []);
   const executionInput: CreatorScriptBuildEditorialExecutionInput = Object.freeze({
     version: "0.19E2A-editorial-request-v1" as const,
     topic: input.snapshot.strategy.researchSubject || input.snapshot.strategy.topic,
@@ -484,6 +519,7 @@ function createEditorialExecutionMaterial(input: {
       text: span.text,
       evidenceSpecificity: span.evidenceSpecificity,
     })),
+    ...(verifiedEvidenceInventory ? { verifiedEvidenceInventory } : {}),
     ...(input.snapshot.strategy.researchIntent
       ? { researchIntent: normalizeCreatorResearchIntent(input.snapshot.strategy.researchIntent) }
       : {}),
@@ -518,7 +554,7 @@ function normalizeResearchResultFromOperation(value: CreatorScriptBuildJson | nu
   return normalizeResearchResult(raw.result);
 }
 
-function normalizeResearchResultFromCheckpoint(value: CreatorScriptBuildJson | null) {
+export function normalizeCreatorScriptBuildResearchResultFromCheckpoint(value: CreatorScriptBuildJson | null) {
   const raw = record(value);
   if (!raw || raw.version !== "0.19E2A-research-checkpoint-output-v1") {
     throw new Error("CREATOR_SCRIPT_BUILD_RESEARCH_CHECKPOINT_OUTPUT_INVALID");
@@ -545,16 +581,52 @@ function createSourceAssessments(sources: readonly ResearchSource[]) {
     .toSorted((left, right) => left.sourceId.localeCompare(right.sourceId));
 }
 
+/**
+ * The required-original-source plan canonicalizes one terminal path slash.
+ * Bind that spelling to the verified frozen source and an exact supporting
+ * span. Provider results, source URLs, receipts and span identities stay raw.
+ */
+function bindRequiredOriginalWorkReferences(
+  proposal: EditorialProposalV2,
+  research: CreatorScriptBuildResearchStageResult,
+  spanCatalog: EditorialEvidenceSpanCatalog,
+  snapshot: CreatorScriptBuildSnapshot,
+): EditorialProposalV2 {
+  requireOriginalSourceReceipts(research, createCreatorScriptBuildResearchExecutionInput(snapshot));
+  if (!research.requiredOriginalSources?.length) return proposal;
+  const sourceUrls = new Map(research.sources.map(source => [source.sourceId, source.url]));
+  const aliases = new Map<string, RequiredOriginalSourceReceipt>();
+  for (const receipt of research.requiredOriginalSources) {
+    if (sourceUrls.get(receipt.sourceId) !== receipt.url) continue;
+    const url = new URL(receipt.url);
+    if (url.protocol === "https:" && !url.search && !url.hash && !url.pathname.endsWith("/")) {
+      aliases.set(`${receipt.url}/`, receipt);
+    }
+  }
+  const spanSources = new Map(spanCatalog.spans.map(span => [span.spanId, span.sourceId]));
+  return { items: proposal.items.map(item => {
+    const { propositionKind, origin } = item.claim;
+    if (propositionKind !== "document_assertion" || origin.referencedWork === null) return item;
+    const receipt = aliases.get(origin.referencedWork);
+    if (!receipt || !item.evidenceSelections.some(selection =>
+      selection.stance === "supports" && selection.sourceId === receipt.sourceId &&
+      spanSources.get(selection.spanId) === receipt.sourceId)) return item;
+    return { ...item, claim: { ...item.claim, origin: { ...origin, referencedWork: receipt.url } } };
+  }) };
+}
+
 function compileEditorialResult(input: {
+  snapshot: CreatorScriptBuildSnapshot;
   proposal: EditorialProposalV2;
   research: CreatorScriptBuildResearchStageResult;
   spanCatalog: EditorialEvidenceSpanCatalog;
   operationId: string;
 }): CreatorScriptBuildEditorialStageResult {
   const graph = compileCanonicalEditorialGraph({
-    proposal: input.proposal,
+    proposal: bindRequiredOriginalWorkReferences(input.proposal, input.research, input.spanCatalog, input.snapshot),
     sources: input.research.sources,
     spanCatalog: input.spanCatalog.spans,
+    requireExactSource: true,
   });
   return Object.freeze({
     version: "0.19E2A-editorial-result-v1" as const,
@@ -564,6 +636,88 @@ function compileEditorialResult(input: {
     segmentationVersion: input.spanCatalog.segmentationVersion,
     proposalOperationId: input.operationId,
   });
+}
+
+async function checkEditorialGrounding(
+  editorial: CreatorScriptBuildEditorialStageResult,
+  execute: CreatorScriptBuildEditorialGroundingExecutor,
+  recovery: CreatorScriptBuildEditorialRecoveryContext,
+  requiredOriginalSources: readonly RequiredOriginalSourceReceipt[],
+): Promise<CreatorScriptBuildEditorialStageResult> {
+  const reviewInput = createEditorialGroundingInput(editorial.graph, requiredOriginalSources);
+  if (reviewInput.pairs.length > 60) throw new CreatorScriptBuildStageExecutionError({
+    category: "GROUNDING", code: "CREATOR_SCRIPT_BUILD_PREFREEZE_GROUNDING_BLOCKED",
+    retryability: "NON_RETRYABLE", diagnostics: { reason: "pair_limit", pairs: reviewInput.pairs.length },
+  });
+  const response = reviewInput.pairs.length ? await recovery.runStep({
+    kind: "grounding", ordinal: 1, authority: buildJson(reviewInput), priorRejection: null,
+  }, async operationId => {
+    const raw = await execute(structuredClone(reviewInput), operationId);
+    try {
+      validateEditorialGrounding(reviewInput, raw);
+      return buildJson(raw);
+    } catch {
+      throw new CreatorScriptBuildStageExecutionError({
+        category: "MODEL_CONTRACT", code: "CREATOR_SCRIPT_BUILD_PREFREEZE_GROUNDING_RESPONSE_INVALID",
+        retryability: "NON_RETRYABLE",
+      });
+    }
+  }) : reviewInput.policy === MATERIAL_GROUNDING_POLICY
+    ? { plan: { claims: [] }, assessment: { claims: [] } } : { reviews: [] };
+  let review: ReturnType<typeof validateEditorialGrounding>;
+  try {
+    review = validateEditorialGrounding(reviewInput, response);
+  } catch {
+    throw new CreatorScriptBuildStageExecutionError({
+      category: "MODEL_CONTRACT", code: "CREATOR_SCRIPT_BUILD_PREFREEZE_GROUNDING_RESPONSE_INVALID",
+      retryability: "NON_RETRYABLE",
+    });
+  }
+  // A single journaled recovery step, scoped to claims without material support.
+  // Existing economic admission still governs both provider operations; no fallback or retry on uncertain outcomes.
+  if (reviewInput.policy === MATERIAL_GROUNDING_POLICY && review.materialSupport) {
+    const missing = [...new Set(reviewInput.pairs.map(pair => pair.claimId))]
+      .filter(id => !review.materialSupport!.has(id));
+    if (missing.length) {
+      const targets = new Set(missing);
+      const retryInput = { ...reviewInput, pairs: reviewInput.pairs.filter(pair => targets.has(pair.claimId)) };
+      const fixedRecovery = { policy: FIXED_EDITORIAL_RECOVERY_POLICY, priorGaps: missing.map(claimId => ({
+        claimId, gaps: [...new Set(review.reviews.filter(r => r.claimId === claimId && r.gap &&
+          r.gap !== "Excluded from the verified material support.").map(r => r.gap!))],
+      })) };
+      const recovered = await recovery.runStep({
+        kind: "grounding", ordinal: 2, authority: buildJson(retryInput),
+        firstGroundingAuthority: buildJson(reviewInput),
+        priorRejection: buildJson({ policy: FIXED_EDITORIAL_RECOVERY_POLICY, claimIds: missing, priorGaps: fixedRecovery.priorGaps,
+          firstOutcomeSha256: createHash("sha256").update(canonicalCreatorScriptBuildJson(response), "utf8").digest("hex") }),
+      }, async operationId => {
+        const raw = await execute(structuredClone(retryInput), operationId, fixedRecovery);
+        try {
+          validateEditorialGrounding(retryInput, raw);
+          return buildJson(raw);
+        } catch {
+          throw new CreatorScriptBuildStageExecutionError({
+            category: "MODEL_CONTRACT", code: "CREATOR_SCRIPT_BUILD_PREFREEZE_GROUNDING_RESPONSE_INVALID",
+            retryability: "NON_RETRYABLE",
+          });
+        }
+      });
+      review = validateEditorialGrounding(reviewInput, mergeIsolatedEditorialGrounding(reviewInput, response, recovered));
+    }
+  }
+  const projected = projectEditorialGrounding({ graph: editorial.graph, sourceAssessments: editorial.sourceAssessments, review });
+  if (projected.blocked.length) {
+    throw new CreatorScriptBuildStageExecutionError({
+      category: "GROUNDING", code: "CREATOR_SCRIPT_BUILD_PREFREEZE_GROUNDING_BLOCKED",
+      retryability: "NON_RETRYABLE", diagnostics: {
+        blockedClaimCount: projected.blocked.length,
+        partialClaimCount: projected.blocked.filter(claim => claim.status === "partial").length,
+        unsupportedClaimCount: projected.blocked.filter(claim => claim.status === "unsupported").length,
+        needsReviewClaimCount: projected.blocked.filter(claim => claim.status === "needs_review").length,
+      },
+    });
+  }
+  return { ...editorial, graph: projected.graph };
 }
 
 function checkpoint(input: {
@@ -880,6 +1034,24 @@ async function failFromFailedCheckpoint(input: {
   });
 }
 
+function requireOriginalSourceReceipts(
+  research: CreatorScriptBuildResearchStageResult,
+  execution: CreatorScriptBuildResearchExecutionInput,
+) {
+  const plans = readRequiredOriginalSourceBlockPlans(execution.researchIntent);
+  const receipts = research.requiredOriginalSources || [];
+  if (receipts.length !== plans.length || plans.some(plan => {
+    const receipt = receipts.find(item => item.url === plan.url ||
+      (item.htmlCapture !== undefined && matchesPinnedHtmlCaptureUrl(plan.url, item.url)));
+    const expectedCaptureFormat = plan.captureSha256 ? (plan.captureFormat ?? "html-capture-v1") : undefined;
+    return !receipt || receipt.documentSha256 !== plan.sha256 || receipt.htmlCapture?.captureSha256 !== plan.captureSha256 ||
+      receipt.htmlCapture?.format !== expectedCaptureFormat ||
+      receipt.blocks.length !== plan.blockLocators.length ||
+      plan.blockLocators.some(locator => !receipt.blocks.some(block => block.rawStart === locator.start && block.rawEnd === locator.end));
+  })) throw new Error("CREATOR_SCRIPT_BUILD_REQUIRED_SOURCE_RECEIPT_MISSING");
+  return research;
+}
+
 async function runResearchStage(input: {
   dependencies: CreatorScriptBuildResearchEditorialCoordinatorDependencies;
   build: CreatorScriptBuildRecord;
@@ -895,7 +1067,10 @@ async function runResearchStage(input: {
   });
   const existingCheckpoint = build.checkpoints.research || null;
   if (existingCheckpoint?.status === "COMPLETED") {
-    const research = normalizeResearchResultFromCheckpoint(existingCheckpoint.outputReference);
+    const research = requireOriginalSourceReceipts(
+      normalizeCreatorScriptBuildResearchResultFromCheckpoint(existingCheckpoint.outputReference),
+      createCreatorScriptBuildResearchExecutionInput(build.snapshot),
+    );
     build = await input.dependencies.repository.transition({
       ownerId: build.ownerId,
       buildId: build.buildId,
@@ -949,7 +1124,7 @@ async function runResearchStage(input: {
 
   let research: CreatorScriptBuildResearchStageResult;
   if (creatorScriptBuildOperationIsReusable(operation)) {
-    research = normalizeResearchResultFromOperation(operation.resultReference);
+    research = requireOriginalSourceReceipts(normalizeResearchResultFromOperation(operation.resultReference), executionInput);
   } else {
     const previous = build.checkpoints.research || null;
     build = await input.dependencies.repository.saveCheckpoint({
@@ -1024,7 +1199,7 @@ async function runResearchStage(input: {
       });
     }
     try {
-      research = normalizeResearchResult(rawResearch);
+      research = requireOriginalSourceReceipts(normalizeResearchResult(rawResearch), executionInput);
     } catch {
       const failure = stageFailure({
         category: "MODEL_CONTRACT",
@@ -1179,7 +1354,7 @@ async function runEditorialStage(input: {
     ownerId: build.ownerId,
     buildId: build.buildId,
     stage: "editorial",
-    operationType: EDITORIAL_OPERATION_TYPE,
+    operationType: CREATOR_SCRIPT_BUILD_EDITORIAL_OPERATION_TYPE,
     semanticFingerprint,
     contractVersion: CREATOR_SCRIPT_BUILD_EDITORIAL_OPERATION_CONTRACT_VERSION,
   });
@@ -1337,17 +1512,27 @@ async function runEditorialStage(input: {
   let editorial: CreatorScriptBuildEditorialStageResult;
   try {
     editorial = compileEditorialResult({
+      snapshot: build.snapshot,
       proposal,
       research: input.research,
       spanCatalog: executionMaterial.spanCatalog,
       operationId: operation.operationId,
     });
-  } catch {
+    if (input.dependencies.executeEditorialGrounding) {
+      editorial = await checkEditorialGrounding(
+        editorial, input.dependencies.executeEditorialGrounding, recovery.context, input.research.requiredOriginalSources || [],
+      );
+    }
+  } catch (error) {
+    if (error instanceof CreatorScriptBuildCoordinatorBlockedError) throw error;
+    const classified = error instanceof CreatorScriptBuildStageExecutionError ? error : null;
     const failure = stageFailure({
-      category: "MODEL_CONTRACT",
-      code: "CREATOR_SCRIPT_BUILD_EDITORIAL_COMPILE_INVALID",
+      category: classified?.category ?? "MODEL_CONTRACT",
+      code: classified?.code ?? "CREATOR_SCRIPT_BUILD_EDITORIAL_COMPILE_INVALID",
       stage: "editorial",
       operationId: operation.operationId,
+      retryability: classified?.retryability,
+      diagnostics: classified ? { ...classified.diagnostics } : undefined,
     });
     build = await saveFailedCheckpoint({
       repository: input.dependencies.repository,
@@ -1460,7 +1645,10 @@ export async function runCreatorScriptBuildResearchEditorialCoordinator(input: {
       if (!checkpointValue || checkpointValue.status !== "COMPLETED") {
         throw new Error("CREATOR_SCRIPT_BUILD_RESEARCH_CHECKPOINT_REQUIRED");
       }
-      research = normalizeResearchResultFromCheckpoint(checkpointValue.outputReference);
+      research = requireOriginalSourceReceipts(
+        normalizeCreatorScriptBuildResearchResultFromCheckpoint(checkpointValue.outputReference),
+        createCreatorScriptBuildResearchExecutionInput(build.snapshot),
+      );
     }
     const result = await runEditorialStage({
       dependencies: input.dependencies,

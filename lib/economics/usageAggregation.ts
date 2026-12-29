@@ -19,13 +19,27 @@ export function aggregateCreatorEconomicUsage(rows: CreatorEconomicUsageRow[], s
   }
   const roundBuckets = (items: Record<string, Bucket>) => Object.fromEntries(Object.entries(items).map(([key, item]) => [key, { ...item, actualCogsUsd: rounded(item.actualCogsUsd), estimatedCogsUsd: rounded(item.estimatedCogsUsd), committedExposureUsd: rounded(item.committedExposureUsd) }]));
   const infrastructureUnknown = unknown > 0 || Boolean(storage);
-  const aggregationComplete = completeness.aggregationComplete !== false;
+  const aggregationComplete = completeness.aggregationComplete !== false && completeness.truncated !== true;
   return { totalEconomicOperations: rows.length, exactCostOperations: exact, estimatedCostOperations: estimatedCount, unknownCostOperations: unknown, notBillableOperations: notBillable, actualProviderCostUsd: rounded(actual), actualProviderCogsUsd: rounded(actual), estimatedAdditionalCogsUsd: rounded(estimated), estimatedPendingProviderCogsUsd: rounded(estimated), committedEconomicExposureUsd: rounded(actual + estimated), knownProviderCogsUsd: rounded(actual), aggregationComplete, truncated: completeness.truncated === true, costCoverageStatus: !aggregationComplete || rows.length === 0 ? "insufficient" as const : infrastructureUnknown ? "partial" as const : "complete" as const, unknownInfrastructureCost: infrastructureUnknown, video: { attempts: videoAttempts, successfulGenerations: successfulVideoGenerations, requestedSeconds: rounded(requestedVideoSeconds), providerBilledSeconds: rounded(billedVideoSeconds), retryAttempts: retries, fallbackAttempts: fallbacks, retryCogsUsd: rounded(retryCogs), fallbackCogsUsd: rounded(fallbackCogs) }, exports: { count: exports, finishedSeconds: rounded(exportSeconds), finishedMinutes: rounded(exportSeconds / 60), outputBytes: exportBytes }, stock: { searches: stockSearches, imports: stockImports }, storage: { activeBytes: number(storage?.activeBytes), totalPhysicalBytes: number(storage?.totalPhysicalBytes), assetCount: number(storage?.assetCount), usdCostStatus: "unknown" as const }, byOperation: roundBuckets(byOperation), byProviderModelProfile: roundBuckets(byProviderModelProfile) };
 }
 
-export async function collectCreatorEconomicUsagePages(fetchPage: (from: number, to: number) => Promise<CreatorEconomicUsageRow[]>, options: { pageSize?: number; maximumRows?: number } = {}) {
-  const pageSize = Math.max(100, Math.min(2000, Math.floor(options.pageSize || 1000))); const maximumRows = options.maximumRows === undefined ? Number.POSITIVE_INFINITY : Math.max(pageSize, Math.floor(options.maximumRows)); const rows: CreatorEconomicUsageRow[] = [];
-  for (let from = 0; ; from += pageSize) { const page = await fetchPage(from, from + pageSize - 1); const remaining = maximumRows - rows.length; rows.push(...page.slice(0, remaining)); if (page.length < pageSize) return { rows, aggregationComplete: true, truncated: false }; if (rows.length >= maximumRows) return { rows, aggregationComplete: false, truncated: true }; }
+export function qualifyCreatorEconomicUsageRead(
+  rows: CreatorEconomicUsageRow[] | null,
+  exactCount: number | null,
+) {
+  const incomplete = { aggregationComplete: false, truncated: true } as const;
+  if (!Array.isArray(rows)) return { rows: [], ...incomplete };
+  const ids = new Set<string>();
+  for (const row of rows) {
+    if (typeof row?.id !== "string" || !row.id.trim() || ids.has(row.id)) {
+      return { rows: [], ...incomplete };
+    }
+    ids.add(row.id);
+  }
+  if (exactCount === null || !Number.isSafeInteger(exactCount)) return { rows, ...incomplete };
+  if (exactCount < rows.length) return { rows: [], ...incomplete };
+  if (exactCount > rows.length) return { rows, ...incomplete };
+  return { rows, aggregationComplete: true, truncated: false } as const;
 }
 
 export function deriveProjectDuration(project: Record<string, unknown> | null, usage: ReturnType<typeof aggregateCreatorEconomicUsage>) {

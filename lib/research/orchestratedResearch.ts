@@ -85,6 +85,7 @@ function hasVerifiedFirstPartyProvenance(source: ResearchSource) {
 export async function executeResearchOrchestration(input: {
   plan: ResearchOrchestrationPlan;
   provider: ResearchSearchProvider;
+  requireConfirmedProviderOutcome?: boolean;
 }): Promise<OrchestratedResearchResult> {
   const canonicalSources = new Map<string, ResearchSource>();
   const canonicalSourceIds = new Map<string, string>();
@@ -144,6 +145,7 @@ export async function executeResearchOrchestration(input: {
         errorMessage: null,
       });
     } catch (error) {
+      if (input.requireConfirmedProviderOutcome) throw error;
       costComplete = false;
       const message = error instanceof Error ? error.message : "Research lane failed.";
 

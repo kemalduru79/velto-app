@@ -44,6 +44,7 @@ export type CreatorScriptBuildClientProjection = Readonly<{
   disposition: string | null;
   failure: CreatorScriptBuildClientFailure | null;
   creatorScript?: unknown;
+  draftFingerprint?: string;
   editorialReview?: CreatorBuildEditorialReview;
   persistence?: Readonly<{
     installedProjectRevision: string;
@@ -118,6 +119,9 @@ function normalizeProjection(
     disposition: text(raw.disposition, 120) || null,
     failure: normalizeFailure(raw.failure),
     ...(raw.editorialReview ? {editorialReview:raw.editorialReview as CreatorBuildEditorialReview} : {}),
+    ...(typeof raw.draftFingerprint === "string" && /^[a-f0-9]{64}$/.test(raw.draftFingerprint)
+      ? { draftFingerprint: raw.draftFingerprint }
+      : {}),
     ...(Object.hasOwn(raw, "creatorScript")
       ? { creatorScript: raw.creatorScript }
       : {}),
@@ -294,7 +298,7 @@ export function creatorScriptBuildProgressMessage(input: {
     SNAPSHOTTED: "Preparing research…",
     RESEARCH_READY: "Researching…",
     EDITORIAL_COMPILED: "Structuring evidence…",
-    AUTHORITY_RESOLVED: "Writing script…",
+    AUTHORITY_RESOLVED: "Research evidence ready for review.",
     SCRIPT_GENERATED: "Refining script…",
     REPAIRING: "Refining script…",
     ACCEPTED: "Saving script…",
@@ -307,7 +311,7 @@ export function creatorScriptBuildProgressMessage(input: {
     SNAPSHOTTED: "Araştırma hazırlanıyor…",
     RESEARCH_READY: "Araştırılıyor…",
     EDITORIAL_COMPILED: "Kanıt yapısı hazırlanıyor…",
-    AUTHORITY_RESOLVED: "Metin yazılıyor…",
+    AUTHORITY_RESOLVED: "Araştırma kanıtları incelemeye hazır.",
     SCRIPT_GENERATED: "Metin iyileştiriliyor…",
     REPAIRING: "Metin iyileştiriliyor…",
     ACCEPTED: "Metin kaydediliyor…",
@@ -340,10 +344,36 @@ export function creatorScriptBuildV2RecoveryMessage(input: {
       return en
         ? "The script build is reconciling its saved state. Retry from the current project without switching to the legacy flow."
         : "Metin oluşturma işlemi kayıtlı durumunu uzlaştırıyor. Eski akışa geçmeden mevcut projeden tekrar dene.";
+    case "CREATOR_EDITORIAL_DRAFT_REBUILD_REQUIRED":
+      return en
+        ? "This draft used an older evidence review. Start Build Script again from this project and review each passage for the new draft. The previous draft is preserved."
+        : "Bu taslak eski bir kanıt incelemesiyle oluşturuldu. Bu projede metin oluşturmayı yeniden başlat ve yeni taslak için her pasajı incele. Önceki taslak korunuyor.";
+    case "CREATOR_EDITORIAL_REVIEW_INVALID_OR_STALE":
+      return en
+        ? "This evidence review is out of date. Reopen the project and start Build Script again to review the current passages."
+        : "Bu kanıt incelemesi güncel değil. Güncel pasajları incelemek için projeyi yeniden aç ve metin oluşturmayı tekrar başlat.";
+    case "CREATOR_EDITORIAL_SUPPORT_REVIEW_REQUIRED":
+    case "CREATOR_EDITORIAL_SUPPORT_REVIEW_INVALID":
+      return en
+        ? "Review each proposed supporting passage in the current evidence snapshot before approving the draft."
+        : "Taslağı onaylamadan önce mevcut kanıt kaydındaki her destekleyici pasajı incele.";
+    case "CREATOR_EDITORIAL_SUPPORT_DISPUTED":
+    case "CREATOR_EDITORIAL_REVIEW_EVIDENCE_BLOCKED":
+      return en
+        ? "The reviewed passages do not yet provide sufficient support. Resolve disputed or missing evidence before drafting."
+        : "İncelenen pasajlar henüz yeterli destek sağlamıyor. Taslak oluşturmadan önce tartışmalı veya eksik kanıtları çöz.";
+    case "CREATOR_EDITORIAL_REVIEW_STOPPED":
+      return en
+        ? "Draft generation stopped during evidence review. Resolve the disputed evidence or revise the brief before starting a new build."
+        : "Kanıt incelemesi sırasında taslak oluşturma durduruldu. Yeni bir işlem başlatmadan önce tartışmalı kanıtı doğrula veya proje özetini düzenle.";
+    case "CREATOR_SCRIPT_BUILD_PREFREEZE_GROUNDING_BLOCKED":
+      return en
+        ? "Some research claims need more evidence. Add a source for the missing details or narrow the brief, then start a new Build."
+        : "Bazı araştırma iddiaları daha fazla kanıt gerektiriyor. Eksik ayrıntılar için kaynak ekle veya özeti daralt, ardından yeni bir metin oluşturma işlemi başlat.";
     case "CREATOR_SCRIPT_BUILD_CLAIM_ORIGIN_ADJUDICATION_INVALID":
       return en
-        ? "Research attribution could not be verified consistently, so script generation stopped. Your saved script is protected. Review the research and retry."
-        : "Araştırma atıfları tutarlı biçimde doğrulanamadığı için metin oluşturma durduruldu. Kayıtlı metnin korunuyor. Araştırmayı inceleyip tekrar dene.";
+        ? "Research attribution was incomplete or conflicting. Check who made the statement or revise the brief before rebuilding. Your saved script is protected."
+        : "Araştırma atıfları eksik veya çelişkili. Metni yeniden oluşturmadan önce açıklamayı kimin yaptığını doğrula veya proje özetini düzenle. Kayıtlı metnin korunuyor.";
     case "BUILD_FAILED":
       return en
         ? "The full script could not be completed safely. Your project remains protected; review the current project and retry."
@@ -365,6 +395,41 @@ export function creatorScriptBuildV2RecoveryMessage(input: {
         ? "The full script could not be completed safely. Your existing project state is unchanged."
         : "Tam metin güvenli biçimde tamamlanamadı. Mevcut proje durumun değiştirilmedi.";
   }
+}
+
+export async function installCreatorScriptBuildDraft(input: {
+  accessToken: string;
+  projectId: string;
+  buildId: string;
+  draftFingerprint: string;
+  fetchImpl?: FetchLike;
+}) {
+  const request = () => requestJson({
+    fetchImpl: input.fetchImpl || ((...args) => fetch(...args)),
+    accessToken: input.accessToken,
+    method: "POST",
+    url: "/api/creator-script-build",
+    body: {
+      action: "install",
+      buildId: input.buildId,
+      projectId: input.projectId,
+      draftFingerprint: input.draftFingerprint,
+      confirmed: true,
+    },
+  });
+  const result = await request().catch((error: unknown) => {
+    if (error instanceof CreatorScriptBuildClientError &&
+        error.code === "CREATOR_SCRIPT_BUILD_NETWORK_ERROR") return request();
+    throw error;
+  });
+  if (result.state === "STALE") {
+    throw new CreatorScriptBuildClientError({ code: "PROJECT_STALE", status: 409 });
+  }
+  if (!result.success || result.state !== "PERSISTED" ||
+      result.buildId !== input.buildId || !result.persistence) {
+    throw new CreatorScriptBuildClientError({ code: "BUILD_STATE_CONFLICT", status: 409 });
+  }
+  return result.persistence;
 }
 
 export async function runCreatorScriptBuildV2(input: {

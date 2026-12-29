@@ -28,6 +28,8 @@ import {
 } from "../../lib/creator/creatorScriptBuildScriptRepairCoordinator.ts";
 import {
   CreatorScriptBuildCoordinatorBlockedError,
+  CREATOR_SCRIPT_BUILD_EDITORIAL_OPERATION_CONTRACT_VERSION,
+  CREATOR_SCRIPT_BUILD_EDITORIAL_OPERATION_TYPE,
 } from "../../lib/creator/creatorScriptBuildResearchEditorialCoordinator.ts";
 import {
   createCreatorScriptNarrationAuthority,
@@ -323,6 +325,10 @@ class MemoryRepository {
     this.operations.set(operationId, operation);
     return { operation: clone(operation), created: true };
   }
+  async admitEditorialChildDispatch({ operationId }) {
+    assert.equal(this.operations.get(operationId)?.state, "PENDING");
+  }
+
   async getOperationForOwner(operationId, requestedBuildId, requestedOwnerId) {
     const operation = this.operations.get(operationId);
     if (
@@ -599,6 +605,25 @@ function repairOperationFixture(repository, state, overrides = {}) {
     updatedAt: repairNow,
     ...overrides,
   };
+}
+
+export function seedPendingEditorialParent(repository, semanticFingerprint) {
+  const operation = {
+    ownerId: repository.build.ownerId,
+    buildId: repository.build.buildId,
+    stage: "editorial",
+    operationType: CREATOR_SCRIPT_BUILD_EDITORIAL_OPERATION_TYPE,
+    semanticFingerprint,
+    contractVersion: CREATOR_SCRIPT_BUILD_EDITORIAL_OPERATION_CONTRACT_VERSION,
+    state: "PENDING",
+    resultReference: null,
+    failure: null,
+    createdAt: repairNow,
+    updatedAt: repairNow,
+  };
+  const operationId = createCreatorScriptBuildOperationId(operation);
+  repository.operations.set(operationId, { ...operation, operationId });
+  return operationId;
 }
 
 export { ownerId, otherOwnerId, buildId, projectId, revision, generationNow, repairNow, clone,

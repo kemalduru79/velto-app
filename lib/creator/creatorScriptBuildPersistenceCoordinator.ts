@@ -19,6 +19,7 @@ import {
   CreatorScriptBuildCoordinatorBlockedError,
 } from "./creatorScriptBuildResearchEditorialCoordinator.ts";
 import {
+  inspectCreatorProjectStatePersistenceAuthority,
   isValidCreatorProjectState,
   readCreatorProjectState,
   type CreatorProjectStateSnapshot,
@@ -45,6 +46,7 @@ export type CreatorScriptBuildPersistenceStageResult = Readonly<{
   projectId: string;
   previousProjectRevision: string;
   installedProjectRevision: string;
+  previousScriptRevision?: number;
   scriptRevision: number;
   strategyFingerprint: string;
   invalidatedProduction: boolean;
@@ -234,6 +236,11 @@ function createInstalledCreatorProjectState(input: {
 }) {
   let current: CreatorProjectStateSnapshot;
   try {
+    const authority = inspectCreatorProjectStatePersistenceAuthority(input.project);
+    if (authority.status.startsWith("malformed_") ||
+        (authority.status === "legacy_absent" && authority.envelope.finalExportJobId)) {
+      throw new Error("CREATOR_PROJECT_STATE_REPAIR_REQUIRED");
+    }
     current = readCreatorProjectState(input.project);
   } catch {
     throw new CreatorScriptBuildPersistenceError(
@@ -244,6 +251,10 @@ function createInstalledCreatorProjectState(input: {
 
   const acceptedScript = input.authority.acceptance.script;
   const currentScript = current.strategy.script;
+  const previousScriptRevision = currentScript?.revision;
+  const installedScript = currentScript
+    ? { ...acceptedScript, revision: currentScript.revision + 1 }
+    : acceptedScript;
   const invalidateProduction = creatorScriptTextChanged(
     currentScript,
     acceptedScript,
@@ -256,9 +267,8 @@ function createInstalledCreatorProjectState(input: {
       selectedDirectionId: input.build.snapshot.strategy.selectedDirectionId,
       selectedHook: input.build.snapshot.strategy.selectedHook,
       strategyFingerprint: input.build.snapshot.strategyFingerprint,
-      script: acceptedScript,
+      script: installedScript,
       pendingRefinement: null,
-      revisionHistory: [],
     },
   };
 
@@ -274,9 +284,10 @@ function createInstalledCreatorProjectState(input: {
   }
 
   return {
-    current,
     next: serializable(next),
     invalidateProduction,
+    previousScriptRevision,
+    scriptRevision: installedScript.revision,
   };
 }
 
@@ -285,6 +296,8 @@ function createPersistenceResult(input: {
   authority: CreatorScriptBuildAcceptedResultAuthority;
   previousProjectRevision: string;
   installedProjectRevision: string;
+  previousScriptRevision?: number;
+  scriptRevision: number;
   invalidatedProduction: boolean;
 }): CreatorScriptBuildPersistenceStageResult {
   return Object.freeze({
@@ -293,7 +306,8 @@ function createPersistenceResult(input: {
     projectId: input.build.projectId,
     previousProjectRevision: input.previousProjectRevision,
     installedProjectRevision: input.installedProjectRevision,
-    scriptRevision: input.authority.acceptance.script.revision,
+    ...(input.previousScriptRevision === undefined ? {} : { previousScriptRevision: input.previousScriptRevision }),
+    scriptRevision: input.scriptRevision,
     strategyFingerprint: input.build.snapshot.strategyFingerprint,
     invalidatedProduction: input.invalidatedProduction,
     acceptedAuthorityVersion: input.authority.version,
@@ -363,6 +377,9 @@ export function normalizeCreatorScriptBuildPersistenceCheckpoint(input: {
   const contracts = record(raw?.contractVersions);
   const invalidatedProduction = raw?.invalidatedProduction;
   const scriptRevision = Number(raw?.scriptRevision);
+  const previousScriptRevision = typeof raw?.previousScriptRevision === "number"
+    ? raw.previousScriptRevision
+    : undefined;
   const previousProjectRevision = clean(raw?.previousProjectRevision, 120);
   const installedProjectRevision = clean(raw?.installedProjectRevision, 120);
 
@@ -378,8 +395,12 @@ export function normalizeCreatorScriptBuildPersistenceCheckpoint(input: {
     ) ||
     !installedProjectRevision ||
     !Number.isFinite(Date.parse(installedProjectRevision)) ||
-    !Number.isInteger(scriptRevision) ||
-    scriptRevision !== input.authority.acceptance.script.revision ||
+    !Number.isSafeInteger(scriptRevision) || scriptRevision < 1 ||
+    raw?.previousScriptRevision !== previousScriptRevision ||
+    (previousScriptRevision === undefined
+      ? scriptRevision !== input.authority.acceptance.script.revision
+      : !Number.isSafeInteger(previousScriptRevision) || previousScriptRevision < 1 ||
+        scriptRevision !== previousScriptRevision + 1) ||
     raw?.strategyFingerprint !== input.build.snapshot.strategyFingerprint ||
     typeof invalidatedProduction !== "boolean" ||
     raw?.acceptedAuthorityVersion !== input.authority.version ||
@@ -397,6 +418,8 @@ export function normalizeCreatorScriptBuildPersistenceCheckpoint(input: {
     authority: input.authority,
     previousProjectRevision,
     installedProjectRevision,
+    previousScriptRevision,
+    scriptRevision,
     invalidatedProduction,
   });
   if (!equalCanonical(raw, normalized)) {
@@ -413,6 +436,7 @@ function validatePersistedProject(input: {
   project: VeltoProjectApiRecord;
   authority: CreatorScriptBuildAcceptedResultAuthority;
   persistence: CreatorScriptBuildPersistenceStageResult;
+  expectedHistory?: CreatorProjectStateSnapshot["strategy"]["revisionHistory"];
 }) {
   assertCreatorProjectAuthority({
     build: input.build,
@@ -438,9 +462,13 @@ function validatePersistedProject(input: {
   if (
     state.strategy.strategyFingerprint !== input.build.snapshot.strategyFingerprint ||
     !state.strategy.script ||
-    !equalCanonical(state.strategy.script, input.authority.acceptance.script) ||
+    !equalCanonical(state.strategy.script, {
+      ...input.authority.acceptance.script,
+      revision: input.persistence.scriptRevision,
+    }) ||
     state.strategy.pendingRefinement != null ||
-    (state.strategy.revisionHistory || []).length !== 0
+    (input.expectedHistory !== undefined &&
+      !equalCanonical(state.strategy.revisionHistory, input.expectedHistory))
   ) {
     throw new CreatorScriptBuildPersistenceError(
       "AUTHORITY",
@@ -706,6 +734,8 @@ export async function runCreatorScriptBuildPersistenceCoordinator(input: {
     authority,
     previousProjectRevision: currentProjectRevision,
     installedProjectRevision: proposedInstalledProjectRevision,
+    previousScriptRevision: installation.previousScriptRevision,
+    scriptRevision: installation.scriptRevision,
     invalidatedProduction: installation.invalidateProduction,
   });
   const proposedCheckpoint = createPersistenceCheckpoint({
@@ -760,6 +790,8 @@ export async function runCreatorScriptBuildPersistenceCoordinator(input: {
       authority: normalizedAuthority,
       previousProjectRevision: currentProjectRevision,
       installedProjectRevision: committedProjectRevision,
+      previousScriptRevision: installation.previousScriptRevision,
+      scriptRevision: installation.scriptRevision,
       invalidatedProduction: installation.invalidateProduction,
     });
     normalizedPersistence = normalizeCreatorScriptBuildPersistenceCheckpoint({
@@ -777,6 +809,7 @@ export async function runCreatorScriptBuildPersistenceCoordinator(input: {
       project: persisted.project,
       authority: normalizedAuthority,
       persistence: normalizedPersistence,
+      expectedHistory: installation.next.strategy.revisionHistory,
     });
   } catch (error) {
     const code = error instanceof CreatorScriptBuildPersistenceError

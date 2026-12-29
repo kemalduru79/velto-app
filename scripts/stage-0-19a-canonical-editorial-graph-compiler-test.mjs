@@ -582,4 +582,26 @@ assert.throws(
   /EDITORIAL_PROPOSAL_V2_ITEM_SELECTION_LIMIT_EXCEEDED/,
 );
 
+// V2 must keep legitimate exact selections when an unrelated catalog span is
+// submitted under the same declared source. The general compiler retains its
+// established canonicalization contract for callers that did not opt in.
+{
+  const item = proposal.items[0];
+  const valid = item.evidenceSelections[0];
+  const unrelated = spanCatalog.find(span => span.sourceId !== valid.sourceId);
+  assert(unrelated);
+  const strict = compileCanonicalEditorialGraph({
+    proposal: { items: [{ ...item, evidenceSelections: [
+      valid, { ...valid, spanId: unrelated.spanId },
+    ] }] },
+    sources,
+    spanCatalog,
+    requireExactSource: true,
+  });
+  assert.equal(strict.claims.length, 1);
+  assert.equal(strict.links.length, 1);
+  assert.equal(strict.evidence[0].sourceId, valid.sourceId);
+  assert.equal(strict.evidence[0].excerpt, spanCatalog.find(span => span.spanId === valid.spanId).text);
+}
+
 console.log("Stage 0.19A canonical editorial graph compiler tests passed.");

@@ -37,6 +37,7 @@ export type ScriptPlannerEditorialContext = {
     text: string;
     propositionKind?: ResearchClaim["propositionKind"];
     origin?: ResearchClaim["origin"];
+    materialSupport?: ResearchClaim["materialSupport"];
     supportingEvidenceIds: string[];
     counterEvidenceIds: string[];
     contextualEvidenceIds: string[];
@@ -168,6 +169,28 @@ function normalizeReadiness(value: unknown): ScriptPlannerEditorialContext["read
   };
 }
 
+function normalizeMaterialSupport(value: unknown, claim: { claimId: string; text: string; supportingEvidenceIds: string[] }) {
+  if (value === undefined) return undefined;
+  const invalid = () => new Error(`EDITORIAL_CONTEXT_MATERIAL_SUPPORT_INVALID:${claim.claimId}`);
+  if (!Array.isArray(value) || value.length < 1 || value.length > 12) throw invalid();
+  const allowed = new Set(claim.supportingEvidenceIds);
+  const components = value.map(item => {
+    const component = asRecord(item);
+    if (!component || Object.keys(component).sort().join(",") !== "evidenceIds,text" ||
+        typeof component.text !== "string" || !component.text.trim() || component.text.length > 1_600 ||
+        !Array.isArray(component.evidenceIds) || !component.evidenceIds.length ||
+        component.evidenceIds.length > allowed.size) throw invalid();
+    const evidenceIds = new Set<string>();
+    for (const id of component.evidenceIds) {
+      if (typeof id !== "string" || !allowed.has(id) || evidenceIds.has(id)) throw invalid();
+      evidenceIds.add(id);
+    }
+    return { text: component.text, evidenceIds: [...evidenceIds] };
+  });
+  if (components.map(component => component.text).join(" ").replace(/\s+/gu, " ").trim() !== claim.text) throw invalid();
+  return components;
+}
+
 function normalizeClaims(value: unknown) {
   const source = Array.isArray(value) ? value : [];
   if (source.length > MAX_CLAIMS) throw new Error("EDITORIAL_CONTEXT_CLAIM_LIMIT_EXCEEDED");
@@ -209,7 +232,8 @@ function normalizeClaims(value: unknown) {
       contextualEvidenceIds: uniqueIds(raw.contextualEvidenceIds),
     };
     validateResearchClaimPropositionAuthority(claim);
-    return claim;
+    const materialSupport = normalizeMaterialSupport(raw.materialSupport, claim);
+    return materialSupport ? { ...claim, materialSupport } : claim;
   });
 }
 
@@ -602,6 +626,12 @@ export function createScriptPlannerEvidenceGraph(
           origin: { ...claim.origin },
         }
       : {}),
+    ...(claim.materialSupport ? {
+      materialSupport: claim.materialSupport.map(component => ({
+        text: component.text,
+        evidenceIds: [...component.evidenceIds],
+      })),
+    } : {}),
   }));
   const links: ResearchClaimEvidenceLink[] = [];
   const seen = new Set<string>();

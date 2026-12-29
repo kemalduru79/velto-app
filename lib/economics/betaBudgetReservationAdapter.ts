@@ -1,3 +1,5 @@
+import { roundBetaUsdToMicroUsd } from "./betaMicroUsd.ts";
+
 // Non-dispatching adapter. Server must derive owner, request identity
 // and an authoritative provider cost upper bound independently.
 export const BETA_BUDGET_RPC = "velto_beta_budget_reserve_v1" as const;
@@ -63,13 +65,8 @@ export async function requestBetaBudgetReservation(
     return blocked("INVALID_SERVER_RESERVATION_IDENTITY");
   }
 
-  const cost = input.upperBoundCostUsd;
-  if (cost === null || !Number.isFinite(cost) || cost <= 0) {
-    return blocked("INVALID_COST_UPPER_BOUND");
-  }
-
-  const micro = Math.ceil(cost * 1_000_000);
-  if (!Number.isSafeInteger(micro) || micro <= 0) {
+  const micro = roundBetaUsdToMicroUsd(input.upperBoundCostUsd, "up");
+  if (micro === null || micro <= 0) {
     return blocked("INVALID_COST_UPPER_BOUND");
   }
 

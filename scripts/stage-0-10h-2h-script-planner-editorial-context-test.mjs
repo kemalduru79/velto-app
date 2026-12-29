@@ -117,6 +117,23 @@ assert.deepEqual(createScriptPlannerGroundingDiagnostics(normalized), {
   primaryCoverageRule: "all_primary_source_claims_require_primary_support",
 });
 
+const materialContext = structuredClone(rawContext);
+materialContext.claims[0].materialSupport = [{
+  text: rawContext.claims[0].text, evidenceIds: ["evidence-support"],
+}];
+const withMaterialSupport = normalizeScriptPlannerEditorialContext(materialContext);
+assert.deepEqual(createScriptPlannerEvidenceGraph(withMaterialSupport).claims[0].materialSupport,
+  materialContext.claims[0].materialSupport);
+for (const invalid of [
+  [{ text: rawContext.claims[0].text, evidenceIds: ["evidence-counter"] }],
+  [{ text: rawContext.claims[0].text, evidenceIds: ["evidence-support", "evidence-support"] }],
+  [{ text: rawContext.claims[0].text, evidenceIds: [] }],
+  [{ text: "A rewritten material assertion.", evidenceIds: ["evidence-support"] }],
+]) {
+  materialContext.claims[0].materialSupport = invalid;
+  assert.throws(() => normalizeScriptPlannerEditorialContext(materialContext), /EDITORIAL_CONTEXT_MATERIAL_SUPPORT_INVALID/);
+}
+
 const blockedContext = normalizeScriptPlannerEditorialContext({
   ...rawContext,
   readiness: {

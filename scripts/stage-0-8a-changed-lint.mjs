@@ -77,6 +77,14 @@ const REVIEWED_SESSION_INTERRUPTION_PAGE_LINT = Object.freeze({
   warnings: 82,
 });
 
+// Reviewed canonical installation autosave fix and exact legacy diagnostic report.
+const REVIEWED_V2_CANONICAL_INSTALLATION_PAGE_LINT = Object.freeze({
+  sha256: "b84c2715ac9413256720c826bbadf68879dd8af76af3afb2d14d9924b3cf92e9",
+  diagnosticSha256: "28855c3f27d4a6301aae50428c8cfa2fdae49bff6f143d9bc821e70201129707",
+  errors: 74,
+  warnings: 81,
+});
+
 function acceptsReviewedLegacyLint(file, result) {
   const historical = Object.hasOwn(REVIEWED_LEGACY_LINT, file) ? REVIEWED_LEGACY_LINT[file] : null;
   // Babel emits this informational note for the exact reviewed >500KB page.
@@ -93,7 +101,8 @@ function acceptsReviewedLegacyLint(file, result) {
     const approved = sourceHash === historical.sha256 ? historical :
       file === "app/create/page.tsx" && sourceHash === REVIEWED_CURRENT_PAGE_LINT.sha256 ? REVIEWED_CURRENT_PAGE_LINT :
       file === "app/create/page.tsx" && sourceHash === REVIEWED_SOURCE_REVIEW_PAGE_LINT.sha256 ? REVIEWED_SOURCE_REVIEW_PAGE_LINT :
-      file === "app/create/page.tsx" && sourceHash === REVIEWED_SESSION_INTERRUPTION_PAGE_LINT.sha256 ? REVIEWED_SESSION_INTERRUPTION_PAGE_LINT : null;
+      file === "app/create/page.tsx" && sourceHash === REVIEWED_SESSION_INTERRUPTION_PAGE_LINT.sha256 ? REVIEWED_SESSION_INTERRUPTION_PAGE_LINT :
+      file === "app/create/page.tsx" && sourceHash === REVIEWED_V2_CANONICAL_INSTALLATION_PAGE_LINT.sha256 ? REVIEWED_V2_CANONICAL_INSTALLATION_PAGE_LINT : null;
     if (!approved) return false;
 
     const reports = JSON.parse(result.stdout);

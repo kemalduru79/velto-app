@@ -255,7 +255,7 @@ const protectedHashes = {
   "lib/credits/serverMetering.ts": "0d9ecb466f09052a90d844ec361166e86a52c63ca274da3e4de3c9f02324f693",
   "lib/persistence/projects/types.ts": "107a5c59ee76c57db63287ed34eccc741531c1d18b74ad05bf54c014137e3493",
   "lib/persistence/projects/supabaseProjectRepository.ts": "3fd8a023ac0d0e3abe98f20724c4263619cbd3d75e8e11acf1dee6a9cb1d9a6e",
-  "package-lock.json": "0cc49f1066100518a98bdc5c78fdb05434858d8ef0046abb66f22c6009990b52",
+  "package-lock.json": "c4b01ed5767bc0a01eaaa2d472515430cac3cfc18946b90c91a97b3c6821e67d",
   "app/api/public-project/[shareId]/route.ts": "a081b5c63737c16414847071de61bc546fdc2248d0ce92a46f3fc8e197b969f6",
   "app/api/share-project/route.ts": "966214d8f7f826a5e8a0a84fbff64b53566b938fcf436a40bf3e2a96bedd1bef",
   "lib/security/publicStoryverseProjection.ts": "a7753dcab05b7737c1278edba7deb9cc3171ab70a0fca670ab7e081ff295ed18",

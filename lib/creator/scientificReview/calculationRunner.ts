@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { assertScientificRuntimeExecutionAllowed } from "./betaExecutionBoundary.ts";
 import { constants } from "node:fs";
 import { lstat, mkdir, open, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
@@ -122,6 +123,7 @@ async function executePinnedWorker(
   });
   if (Buffer.byteLength(workerInput) > runtime.maximumInputBytes) scientificCalculationFail("CALCULATION_WORKER_INPUT_TOO_LARGE");
   return await new Promise((resolve, reject) => {
+    assertScientificRuntimeExecutionAllowed();
     const child = spawn(runtime.pythonExecutable, ["-I", "-B", workerPath], {
       cwd: REPOSITORY_ROOT,
       shell: false,
@@ -181,6 +183,7 @@ export async function runScientificCalculation(
   requestValue: unknown,
   options: Readonly<{ runDirectory: string; timeoutMs?: number }>,
 ): Promise<ScientificCalculationReceipt> {
+  assertScientificRuntimeExecutionAllowed();
   const request = validateScientificCalculationRequest(requestValue);
   const runtime = await loadPinnedRuntime();
   if (!runtime.operations.includes(request.operation)) scientificCalculationFail("CALCULATION_OPERATION_NOT_PINNED");

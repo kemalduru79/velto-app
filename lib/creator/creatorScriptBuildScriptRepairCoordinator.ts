@@ -3,8 +3,10 @@ import { createHash } from "node:crypto";
 import {
   applyCreatorScriptAdditiveExpansion,
   countCreatorScriptWords,
+  CREATOR_SCRIPT_NARRATION_CRITIQUE_VERSION,
   createCreatorScriptNarrationAuthority,
   createCreatorScriptRepairTargets,
+  creatorScriptUsesNarrationCritique,
   filterCreatorScriptDistinctiveRepairReplacements,
   getCreatorScriptEditorialDistinctivenessDiagnostics,
   getCreatorScriptRepairReplacementDiagnostics,
@@ -134,6 +136,7 @@ export type CreatorScriptBuildScriptRepairInput = Readonly<{
   replacementTargets: readonly CreatorScriptBuildReplacementTarget[];
   expansionTargets: readonly CreatorScriptExpansionTarget[];
   permittedClaimIds: readonly string[];
+  narrationCritiqueVersion?: typeof CREATOR_SCRIPT_NARRATION_CRITIQUE_VERSION;
   sectionClaimRouting?: readonly CreatorScriptSectionClaimRouting[];
   sectionEvidenceAuthorities?: readonly CreatorScriptBuildSectionEvidenceAuthority[];
   creatorAuthority: Readonly<{
@@ -405,6 +408,9 @@ export function createCreatorScriptBuildScriptRepairInput(input: {
     permittedClaimIds: input.script.grounding.context.claims
       .map((claim) => claim.claimId)
       .toSorted(),
+    ...(creatorScriptUsesNarrationCritique(input.snapshot.contractVersions.creatorScriptNarrationCritique)
+      ? { narrationCritiqueVersion: CREATOR_SCRIPT_NARRATION_CRITIQUE_VERSION }
+      : {}),
     ...(sectionClaimRouting ? { sectionClaimRouting } : {}),
     ...(sectionEvidenceAuthorities ? { sectionEvidenceAuthorities } : {}),
     creatorAuthority: {
@@ -663,9 +669,17 @@ function assembleReplacementProposal(input: {
   const section = sectionFromReplacementProposal({
     currentSection, value: proposal, allowedClaimIds,
   });
+  const checkRepeatedBodyNarration = input.repairInput.narrationCritiqueVersion === CREATOR_SCRIPT_NARRATION_CRITIQUE_VERSION;
+  const hasRepeatedNarrationFinding = checkRepeatedBodyNarration && input.repairInput.repairableViolations.some((violation) =>
+    violation.sectionId === target.sectionId && violation.diagnostics.failureType === "body_narration_repeated"
+  );
+  if (hasRepeatedNarrationFinding && currentSection.claimIds.some((claimId) => !section.claimIds.includes(claimId))) {
+    return diagnostic("required_claim_binding_removed", geometry.candidateWords);
+  }
   const distinctive = filterCreatorScriptDistinctiveRepairReplacements({
     script: input.currentScript, replacements: [section],
     plan: [...input.repairInput.sectionPlan],
+    checkRepeatedBodyNarration,
   });
   if (distinctive.replacements.length !== 1) {
     const targetMustDifferentiate =
@@ -687,6 +701,7 @@ function assembleReplacementProposal(input: {
       getCreatorScriptEditorialDistinctivenessDiagnostics(
         input.currentScript,
         [...input.repairInput.sectionPlan],
+        { checkRepeatedBodyNarration },
       ).map(failureKey),
     );
     const candidateIntroducedRegression = distinctive.failures.some((failure) =>
@@ -1115,6 +1130,7 @@ function evaluate(input: {
     script: input.script,
     sectionPlan: [...input.sectionPlan],
     language: input.snapshot.language,
+    checkRepeatedBodyNarration: creatorScriptUsesNarrationCritique(input.snapshot.contractVersions.creatorScriptNarrationCritique),
     narrationAuthority: createCreatorScriptNarrationAuthority({
       editorialContext: input.script.grounding.context,
       creatorProvidedText: [
@@ -1402,6 +1418,7 @@ async function runRepairRounds(input: {
       // Validate distinctiveness across the combined replacements, not just individually.
       const distinctive = filterCreatorScriptDistinctiveRepairReplacements({
         script: currentScript, plan: [...input.generation.sectionPlan], replacements: [...replacements.values()],
+        checkRepeatedBodyNarration: roundInput.narrationCritiqueVersion === CREATOR_SCRIPT_NARRATION_CRITIQUE_VERSION,
       });
       if (distinctive.replacements.length !== replacements.size) throw new CreatorScriptBuildRepairError(
         "SCRIPT_POLICY", "CREATOR_SCRIPT_BUILD_REPAIR_DISTINCTIVENESS_REGRESSION", operationIds.at(-1) || null,

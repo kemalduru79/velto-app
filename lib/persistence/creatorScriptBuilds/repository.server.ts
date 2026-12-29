@@ -18,6 +18,7 @@ import {
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import type { VeltoProjectApiRecord } from "@/lib/persistence/projects/types";
 import type {
+  CreatorEditorialChildScope,
   CreatorScriptBuildRepository,
   PersistAcceptedCreatorScriptBuildInput,
   PersistAcceptedCreatorScriptBuildResult,
@@ -217,8 +218,18 @@ export class SupabaseCreatorScriptBuildRepository implements CreatorScriptBuildR
 
   async requestOperation(input: RequestCreatorScriptBuildOperationInput) {
     const operationId = createCreatorScriptBuildOperationId(input);
-    const { data, error } = await createServerSupabaseClient().rpc(
-      "velto_creator_script_build_operation_request",
+    const db = createServerSupabaseClient();
+    const { editorialChild } = input;
+    const { data, error } = editorialChild
+      ? await db.rpc("velto_creator_editorial_child_request_v1", {
+        p_owner: input.ownerId,
+        p_build: input.buildId,
+        p_parent: editorialChild.parentOperationId,
+        p_step_text: editorialChild.stepCanonicalJson,
+        p_operation: operationId,
+        p_first_step_text: editorialChild.firstStepCanonicalJson ?? null,
+      })
+      : await db.rpc("velto_creator_script_build_operation_request",
       {
         p_owner_user_id: input.ownerId,
         p_build_id: input.buildId,
@@ -250,6 +261,18 @@ export class SupabaseCreatorScriptBuildRepository implements CreatorScriptBuildR
       throw new Error("CREATOR_SCRIPT_BUILD_OPERATION_IDENTITY_COLLISION");
     }
     return { operation, created: envelope.created };
+  }
+
+  async admitEditorialChildDispatch(input: CreatorEditorialChildScope) {
+    const { data, error } = await createServerSupabaseClient().rpc("velto_creator_editorial_child_dispatch_v1", {
+      p_owner: input.ownerId,
+      p_build: input.buildId,
+      p_parent: input.parentOperationId,
+      p_child: input.operationId,
+    });
+    if (error || data !== true) {
+      mutationFailure("CREATOR_SCRIPT_BUILD_EDITORIAL_DISPATCH_ADMISSION_FAILED", error, data);
+    }
   }
 
   async getOperationForOwner(
@@ -284,19 +307,27 @@ export class SupabaseCreatorScriptBuildRepository implements CreatorScriptBuildR
     if (expectsFailure !== Boolean(input.failure)) {
       throw new Error("CREATOR_SCRIPT_BUILD_OPERATION_FAILURE_CONTRACT_INVALID");
     }
-    const { data, error } = await createServerSupabaseClient()
-      .from("velto_creator_script_build_operations")
-      .update({
-        state: input.nextState,
-        result_reference: input.resultReference ?? null,
-        failure: input.failure || null,
+    const db = createServerSupabaseClient();
+    const { editorialChild } = input;
+    const { data, error } = editorialChild
+      ? await db.rpc("velto_creator_editorial_child_finish_v1", {
+        p_owner: input.ownerId,
+        p_build: input.buildId,
+        p_parent: editorialChild.parentOperationId,
+        p_child: input.operationId,
+        p_state: input.nextState,
+        p_outcome_text: editorialChild.outcomeCanonicalJson ?? null,
+        p_failure: input.failure ?? null,
       })
-      .eq("operation_identity", input.operationId)
-      .eq("build_id", input.buildId)
-      .eq("owner_user_id", input.ownerId)
-      .eq("state", input.expectedState)
-      .select("*")
-      .maybeSingle();
+      : await db.rpc("velto_creator_script_operation_transition_v1", {
+        p_owner: input.ownerId,
+        p_build: input.buildId,
+        p_operation: input.operationId,
+        p_expected: input.expectedState,
+        p_next: input.nextState,
+        p_result: input.resultReference ?? null,
+        p_failure: input.failure ?? null,
+      });
     if (error || !data) {
       mutationFailure(
         "CREATOR_SCRIPT_BUILD_OPERATION_TRANSITION_FAILED",

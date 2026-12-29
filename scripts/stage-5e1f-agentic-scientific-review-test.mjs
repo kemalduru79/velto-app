@@ -3,9 +3,10 @@ import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink } from "node:fs/pr
 import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { registerHooks } from "node:module";
 import {
   SCIENTIFIC_REVIEW_VERSION,
-  createSyntheticReviewer, createOwnerBrief, runOfflineScientificReview,
+  createSyntheticReviewer, createOwnerBrief, runOfflineScientificReview as realRunOfflineScientificReview,
   sha256, validateScientificEvidence,
 } from "../lib/creator/scientificReview/index.ts";
 
@@ -48,6 +49,22 @@ const make = (n = 2, pdf = false) => {
   }
   return {input:{version:SCIENTIFIC_REVIEW_VERSION,runId:"mock-run-001",claims,sources,evidence}, materials};
 };
+// The historical positive scenarios below are synthetic unit tests, not beta
+// execution. The real module above stays disabled. Import a separate instance
+// with the boundary as an explicit test double; never install a runtime flag.
+const fixtureUrl = new URL("../lib/creator/scientificReview/orchestrator.ts?velto-synthetic-unit-fixture", import.meta.url).href;
+const fixtureHooks = registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (context.parentURL === fixtureUrl && specifier === "./betaExecutionBoundary.ts") {
+      return { url: "data:text/javascript,export function assertScientificRuntimeExecutionAllowed() %7B%7D", shortCircuit: true };
+    }
+    return nextResolve(specifier, context);
+  },
+});
+let runOfflineScientificReview;
+try { ({ runOfflineScientificReview } = await import(fixtureUrl)); }
+finally { fixtureHooks.deregister(); }
+
 const run = (fixture, opts = {}) => runOfflineScientificReview({
   ...fixture,
   reviewer:opts.reviewer || createSyntheticReviewer(),
@@ -58,6 +75,15 @@ const run = (fixture, opts = {}) => runOfflineScientificReview({
 const fails = async (pattern, fn) => assert.rejects(fn, pattern);
 
 try {
+  await check("actual beta review is disabled before dispatch or directory creation", async () => {
+    let calls=0;
+    const loc=path.join(temp,"beta-disabled");
+    for (const kind of ["offline_mock","live"]) {
+      await assert.rejects(realRunOfflineScientificReview({...make(),reviewer:{kind,async review(){calls++;throw Error("must never call");}},costPolicy:policy(4),runDirectory:loc}), /SCIENTIFIC_RUNTIME_DISABLED_FOR_BETA/);
+    }
+    assert.equal(calls,0);
+    await assert.rejects(stat(loc),{code:"ENOENT"});
+  });
   await check("2 claims get 4 simulated opinions, no human or live authority", async () => {
     const r = await run(make());
     assert.equal(r.claimCount, 2); assert.equal(r.reviewCount,4);
@@ -208,5 +234,5 @@ try {
     const f=make(1);f.input.humanApproval=true;
     await fails(/INPUT_SCHEMA_INVALID/,()=>run(f));
   });
-  console.log(`STAGE_5E1F_OFFLINE_ACCEPTANCE=PASS (${checks} checks)`);
+  console.log(`STAGE_5E1F_BETA_DENIAL_AND_SYNTHETIC_UNIT_REGRESSIONS=PASS (${checks} checks)`);
 } finally { await rm(temp,{force:true,recursive:true}); }

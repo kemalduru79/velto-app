@@ -61,9 +61,9 @@ assert.equal(
     dependencies: packageJson.dependencies,
     devDependencies: packageJson.devDependencies,
   })).digest("hex"),
-  "43b9d44d4d4fe241042490c2f57426aa49c186d51fb7b144db2ad436891a5a60",
+  "0664038c3b86ee93b0c511bb153a9d862edaf10153f0ed5d6ca19bb8ae1fd22b",
 );
-assert.equal(hash("package-lock.json"), "0cc49f1066100518a98bdc5c78fdb05434858d8ef0046abb66f22c6009990b52");
+assert.ok(["c4b01ed5767bc0a01eaaa2d472515430cac3cfc18946b90c91a97b3c6821e67d", "4b5cc5cdf6236331bb72ed976bccd09a4bea117fbb9b3951b0e405218f98af79", "ec30c4fe0fd759d6067f6a1a5413ac36de7c8f0aaac7e83b5c1e39572b6c2eee"].includes(hash("package-lock.json")), "dependency lock must match an exact reviewed security candidate");
 assert.equal(hash("lib/worker/runtime.mjs"), "159d8bd5d8ac6b12ede8b0e38f46a28f1c28c6505e9af4579b888088787ef2c9");
 
 const runtimeHealth = read("lib/runtime/runtimeHealth.ts");

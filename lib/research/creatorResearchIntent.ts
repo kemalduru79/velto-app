@@ -1,6 +1,7 @@
 import type { ResearchSource } from "./sourceContract.ts";
 
 export const CREATOR_RESEARCH_INTENT_VERSION = "stage-5d2a-v1" as const;
+export const MAX_REQUIRED_ORIGINAL_SOURCE_BLOCKS = 24;
 
 const MAX_RESEARCH_BRIEF_CHARACTERS = 20_000;
 const MAX_COMPARISON_QUESTIONS = 8;
@@ -219,4 +220,35 @@ export function createCreatorResearchIntentCoverage(input: {
         ? "preferred_coverage_warning"
         : "complete",
   });
+}
+
+const directive = /Original-source blocks\s+<(https:[^<>\s]+)>\s+([a-f\d]{64})\s+(?:(?:pmc-cloud-text-v1\s+([a-f\d]{64})\s+(10\.\d{4,9}\/[a-z\d._;()/:%+-]+)|(html-capture-v1|html-capture-deflate-v2)\s+([a-f\d]{64}))\s+)?([\d,-]+)(?=\s|$)/giu;
+
+/** Selections are part of the immutable research brief, not provider metadata. */
+export function readRequiredOriginalSourceBlockPlans(intent: CreatorResearchIntent | undefined) {
+  if (!intent?.requiredSourceUrls.length) return [];
+  const selections = [...intent.researchBrief.matchAll(directive)];
+  const required = new Set(intent.requiredSourceUrls);
+  if (selections.length !== required.size || selections.length > 4 ||
+      selections.length !== [...intent.researchBrief.matchAll(/Original-source blocks\b/giu)].length) {
+    throw new Error("REQUIRED_ORIGINAL_SOURCE_BLOCK_SELECTION_NEEDED");
+  }
+  const plans = selections.map(([, value, sha256, decodedSha256, doi, captureFormat, captureSha256, locations]) => {
+    const url = canonicalCreatorResearchIntentUrl(value);
+    if (!url || url.length > 296 || !required.delete(url)) throw new Error("REQUIRED_ORIGINAL_SOURCE_URL_MISMATCH");
+    const blockLocators = locations.split(",").map((location) => {
+      const match = /^(\d{1,7})-(\d{1,7})$/u.exec(location);
+      if (!match || Number(match[1]) >= Number(match[2])) throw new Error("REQUIRED_ORIGINAL_SOURCE_BLOCK_RANGE_INVALID");
+      return { start: Number(match[1]), end: Number(match[2]), unit: "utf16_code_unit" as const };
+    });
+    if (blockLocators.length > 8) throw new Error("REQUIRED_ORIGINAL_SOURCE_BLOCK_LIMIT");
+    return { url, sha256: sha256.toLowerCase(), blockLocators,
+      ...(decodedSha256 ? { archiveSelection: { decodedSha256: decodedSha256.toLowerCase(), doi } } : {}),
+      ...(captureSha256 ? { captureSha256: captureSha256.toLowerCase() } : {}),
+      ...(captureFormat?.toLowerCase() === "html-capture-deflate-v2" ? { captureFormat: "html-capture-deflate-v2" as const } : {}) };
+  });
+  if (plans.reduce((count, plan) => count + plan.blockLocators.length, 0) > MAX_REQUIRED_ORIGINAL_SOURCE_BLOCKS) {
+    throw new Error("REQUIRED_ORIGINAL_SOURCE_BLOCK_LIMIT");
+  }
+  return plans.toSorted((a, b) => a.url.localeCompare(b.url));
 }

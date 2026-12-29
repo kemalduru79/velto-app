@@ -1,4 +1,10 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { createHtmlSourceCaptureV2, serializeHtmlSourceCapture, rehydrateHtmlSourceCapture } from "../lib/research/originalSourceRepresentation.ts";
+import { FIXED_EDITORIAL_RECOVERY_POLICY, createEditorialGroundingInput, validateEditorialGrounding, projectEditorialGrounding } from "../lib/creator/creatorScriptBuildEditorialGrounding.ts";
+import { readOriginalSourceHtmlBlocks, verifyOriginalSourceEvidence } from "../lib/research/originalSourceEvidence.ts";
+import { createCreatorResearchIntentFromBrief } from "../lib/research/creatorResearchIntent.ts";
+import { resolveClaimAuthority } from "../lib/research/claimAuthorityResolver.ts";
 
 import {
   assertCreatorScriptBuildCheckpointIdentity,
@@ -148,6 +154,10 @@ class MemoryRepository {
     };
     this.operations.set(operationId, operation);
     return { operation: clone(operation), created: true };
+  }
+
+  async admitEditorialChildDispatch({ operationId }) {
+    assert.equal(this.operations.get(operationId)?.state, "PENDING");
   }
 
   async getOperationForOwner(operationId, requestedBuildId, requestedOwnerId) {
@@ -622,6 +632,477 @@ function dependencies(repository, overrides = {}) {
     /RESEARCH_EDITORIAL_CONTRACT_MISMATCH/u,
   );
   assert.deepEqual(counts(), { researchCalls: 0, editorialCalls: 0 });
+}
+
+// 11. A URL returned by discovery grants no authority to freeze new research.
+{
+  const hash = value => createHash("sha256").update(value).digest("hex");
+  const source = researchOutput.sources[0];
+  const passages = source.summary.split(/(?<=\.) /u);
+  const sha256 = hash("independently retained fixture HTML");
+  const intent = createCreatorResearchIntentFromBrief(
+    `Required original source: ${source.url}\nOriginal-source blocks <${source.url}> ${sha256} 50-120,121-230`,
+  );
+  const selectedSnapshot = createCreatorScriptBuildSnapshot({
+    ...snapshot, strategy: { ...snapshot.strategy, researchIntent: intent },
+  });
+  const newBuild = {
+    ...buildRecord(), snapshot: selectedSnapshot,
+    idempotencyKey: createCreatorScriptBuildIdempotencyKey({ ownerId, snapshot: selectedSnapshot }),
+  };
+  const requiredOriginalSources = [{
+    sourceId: source.sourceId, url: source.url, documentSha256: sha256,
+    blocks: passages.map((passage, index) => {
+      const start = index ? passages[0].length + 1 : 0;
+      return { start, end: start + passage.length, rawStart: index ? 121 : 50, rawEnd: index ? 230 : 120, sha256: hash(passage) };
+    }),
+  }];
+  for (const output of [researchOutput, {
+    ...researchOutput, requiredOriginalSources: [{ ...requiredOriginalSources[0], documentSha256: "0".repeat(64) }],
+  }]) {
+    const repository = new MemoryRepository(newBuild);
+    const { deps, counts } = dependencies(repository, { executeResearch: async () => output });
+    await assert.rejects(runCreatorScriptBuildResearchEditorialCoordinator({ ownerId, buildId, dependencies: deps }), /RESEARCH_RESULT_INVALID/u);
+    assert.notEqual(repository.build.checkpoints.research.status, "COMPLETED");
+    assert.equal(counts().editorialCalls, 0);
+  }
+  const repository = new MemoryRepository(newBuild);
+  const { deps } = dependencies(repository, {
+    executeResearch: async () => ({ ...researchOutput, requiredOriginalSources }),
+    executeEditorialProposal: async input => {
+      assert.deepEqual(input.candidateSpans.map(span => span.text).toSorted(), passages.toSorted());
+      assert.deepEqual(repository.build.checkpoints.research.outputReference.result.requiredOriginalSources, requiredOriginalSources);
+      return dependencies(repository).deps.executeEditorialProposal(input);
+    },
+  });
+  const verified = await runCreatorScriptBuildResearchEditorialCoordinator({ ownerId, buildId, dependencies: deps });
+  assert.equal(verified.build.state, "EDITORIAL_COMPILED");
+  console.log("REQUIRED_ORIGINAL_CHECKPOINT=PASS URL-only and mismatched digest fail before freeze");
+
+  const otherSource = {
+    ...source, url: "https://other.example.test/memory", sourceId: "web:https://other.example.test/memory",
+    title: "An unrelated publication", summary: "The archive contains several accounts of memory reconstruction and recall.",
+  };
+  const alias = `${source.url}/`;
+  const cases = [
+    { reference: alias, expected: source.url, primary: true },
+    { reference: source.sourceId, expected: source.sourceId, primary: true },
+    { reference: `${alias}?edition=2022` },
+    { reference: `${alias}?utm_source=example` },
+    { reference: `${alias}#another-section` },
+    { reference: `${alias}chapter` },
+    { reference: `${alias}/` },
+    { reference: alias.replace("https:", "http:") },
+    { reference: alias.replace("example.test", "example.test.evil.example") },
+    { reference: alias.replace("example.test", "user@example.test") },
+    { reference: `web:${alias}` },
+    { reference: alias, discoveryOnly: true },
+    { reference: alias, crossDocument: true },
+    { reference: alias, contextOnly: true },
+    { reference: alias, tampered: true },
+    { reference: alias, crossDocument: true, forgedSourcePair: true },
+  ];
+  for (const example of cases) {
+    const seeded = new MemoryRepository(example.discoveryOnly ? buildRecord() : newBuild);
+    const { deps: testDeps } = dependencies(seeded, {
+      executeResearch: async () => ({
+        ...researchOutput,
+        sources: [...researchOutput.sources, otherSource],
+        ...(!example.discoveryOnly ? { requiredOriginalSources } : {}),
+      }),
+      executeEditorialProposal: async input => {
+        const chosen = input.candidateSpans.find(span =>
+          span.sourceId === (example.crossDocument ? otherSource.sourceId : source.sourceId));
+        assert(chosen);
+        return { proposal: { items: [{
+          claim: {
+            text: "Remembering is reconstructive rather than a literal replay.",
+            claimType: "FACT",
+            propositionKind: "document_assertion",
+            origin: { attributedEntity: null, referencedWork: example.reference },
+          },
+          evidenceSelections: [{
+            sourceId: example.forgedSourcePair ? source.sourceId : chosen.sourceId,
+            spanId: example.tampered ? `${chosen.spanId}-tampered` : chosen.spanId,
+            stance: example.contextOnly ? "contextualizes" : "supports",
+            contextNote: null,
+          }],
+        }] } };
+      },
+    });
+    const run = () => runCreatorScriptBuildResearchEditorialCoordinator({
+      ownerId, buildId, dependencies: testDeps,
+    });
+    if (example.tampered) {
+      await assert.rejects(run, /CREATOR_SCRIPT_BUILD_EDITORIAL_COMPILE_INVALID/u);
+      assert.equal(seeded.build.state, "FAILED");
+      continue;
+    }
+    const result = await run();
+    assert.equal(result.build.state, "EDITORIAL_COMPILED");
+    const { graph, sourceAssessments } = result.editorial;
+    if (example.forgedSourcePair) assert.equal(graph.links.length, 0);
+    assert.equal(graph.claims[0].origin.referencedWork, example.expected ?? example.reference);
+    assert.equal(graph.claims[0].origin.attributedEntity, null);
+    assert.equal(resolveClaimAuthority({ graph, sourceAssessments }).claims[0].qualifyingPrimaryEvidenceIds.length,
+      example.primary ? 1 : 0, JSON.stringify(example));
+    const operation = [...seeded.operations.values()].find(value => value.operationType === "creator_editorial_proposal_v2");
+    assert.equal(operation.resultReference.proposal.items[0].claim.origin.referencedWork, example.reference);
+    const frozen = seeded.build.checkpoints.research.outputReference.result;
+    assert.equal(frozen.sources.find(item => item.sourceId === source.sourceId).url, source.url);
+    assert.deepEqual(frozen.requiredOriginalSources, example.discoveryOnly ? undefined : requiredOriginalSources);
+  }
+  console.log("REQUIRED_ORIGINAL_WORK_ALIAS=PASS exact source and span, immutable provider capture, no query, fragment, host, path or discovery-only substitution");
+
+}
+
+{
+  const phrase = "The transport survey counted 240 trips in Bristol in 2024.";
+  const originalSource = {
+    ...researchOutput.sources[0], title: "Municipal Transport Survey", summary: phrase,
+  };
+  for (const fixture of [
+    { text: phrase, verdict: "full" },
+    { text: phrase + " That led to a nationwide enforcement campaign.", verdict: "partial", gap: "No nationwide enforcement is stated." },
+    { text: phrase.replace("Bristol", "Leeds"), verdict: "partial", gap: "The source measures Bristol." },
+    { text: phrase.replace("2024", "2023"), verdict: "partial", gap: "The source measures 2024." },
+    { text: "Municipal rules require operators to report trips.", verdict: "unsupported", gap: "The survey states no reporting rule." },
+    { text: "The trip count applies to all fare classes.", verdict: "needs_review", gap: "The survey does not define the fare classes." },
+    { text: phrase, verdict: "full", forged: true },
+    { text: phrase, verdict: "full", fabricatedQuote: true },
+    { text: phrase, verdict: "full", missingVerdict: true },
+    { text: phrase, verdict: "full", missingPrimary: true },
+  ]) {
+    const scoped = new MemoryRepository();
+    let calls = 0;
+    const { deps } = dependencies(scoped, {
+      executeResearch: async () => ({ ...researchOutput, sources: [originalSource] }),
+      executeEditorialProposal: async input => ({ proposal: { items: [{
+        claim: { text: fixture.text, claimType: "FACT", propositionKind: "document_assertion",
+          origin: { attributedEntity: null, referencedWork: fixture.missingPrimary ? "Unrelated Transport Report" : originalSource.url } },
+        evidenceSelections: [{ sourceId: originalSource.sourceId, spanId: input.candidateSpans[0].spanId, stance: "supports", contextNote: null }],
+      }] } }),
+      executeEditorialGrounding: async input => {
+        calls++;
+        assert.equal(input.pairs.length, 1);
+        const [pair] = input.pairs;
+        assert.equal(pair.text, fixture.text);
+        assert.equal(pair.excerpt, phrase);
+        const full = fixture.verdict === "full";
+        return { reviews: fixture.missingVerdict ? [] : [{
+          claimId: pair.claimId, evidenceId: fixture.forged ? "foreign-evidence" : pair.evidenceId,
+          verdict: fixture.verdict, gap: fixture.gap ?? null,
+          quote: full ? (fixture.fabricatedQuote ? "Fabricated wording absent from the survey." : phrase) : null,
+        }] };
+      },
+    });
+    const run = () => runCreatorScriptBuildResearchEditorialCoordinator({ ownerId, buildId, dependencies: deps });
+    if (fixture.verdict === "full" && !fixture.forged && !fixture.fabricatedQuote && !fixture.missingVerdict && !fixture.missingPrimary) {
+      const done = await run();
+      assert.equal(done.build.state, "EDITORIAL_COMPILED");
+      assert.equal(done.editorial.graph.claims[0].text, phrase);
+      assert.equal(resolveClaimAuthority({ graph: done.editorial.graph, sourceAssessments: done.editorial.sourceAssessments }).claims[0].status, "SUPPORTED_PRIMARY");
+    } else {
+      await assert.rejects(run, /CREATOR_SCRIPT_BUILD_PREFREEZE_GROUNDING_(BLOCKED|RESPONSE_INVALID)/u);
+      assert.equal(scoped.build.state, "FAILED");
+      assert.equal(scoped.build.checkpoints.editorial.status, "FAILED");
+      assert.equal(scoped.build.checkpoints.editorial.outputReference, null);
+    }
+    assert.equal(calls, 1);
+  }
+  console.log("PREFREEZE_GROUNDING_NON_MONTREAL=PASS multi-detail source; causal, policy, scope and identity negatives; no frozen partial claim");
+}
+
+{
+  const assertion = "The dock closed for repairs, and those repairs lasted 4.5 months.";
+  const incomplete = "Those repairs lasted 4.5 months.";
+  const complete = assertion;
+  const origin = { attributedEntity: null, referencedWork: researchOutput.sources[0].url };
+  for (const fixture of [
+    { excerpt: "... " + incomplete, highlight: assertion + " ... " + incomplete, blocked: true },
+    { excerpt: "… " + incomplete, highlight: assertion + " … " + incomplete, blocked: true },
+    { excerpt: ". . . " + incomplete, highlight: assertion + " . . . " + incomplete, blocked: true },
+    { excerpt: incomplete, highlight: assertion + " ... " + incomplete, blocked: true },
+    { excerpt: complete, highlight: complete, blocked: false },
+    { excerpt: complete, highlight: complete + " … ", alternate: complete, blocked: false },
+  ]) {
+    const source = {
+      ...researchOutput.sources[0], title: "Dock repair notice",
+      summary: fixture.excerpt,
+      sourceMetadata: {
+        verifiedPassageAuthority: "exa-source-highlight-v1",
+        verifiedPassage1: fixture.highlight,
+        ...(fixture.alternate ? { verifiedPassage2: fixture.alternate } : {}),
+      },
+    };
+    const scoped = new MemoryRepository();
+    let evaluations = 0;
+    const { deps } = dependencies(scoped, {
+      executeResearch: async () => ({ ...researchOutput, sources: [source] }),
+      executeEditorialProposal: async input => ({ proposal: { items: [{
+        claim: { text: assertion, claimType: "FACT", propositionKind: "document_assertion", origin },
+        evidenceSelections: [{ sourceId: source.sourceId, spanId: input.candidateSpans[0].spanId, stance: "supports", contextNote: null }],
+      }] } }),
+      executeEditorialGrounding: async ({ pairs }) => {
+        evaluations++;
+        assert.equal(pairs.length, 1);
+        return { reviews: pairs.map(({ claimId, evidenceId, excerpt }) =>
+          ({ claimId, evidenceId, verdict: "full", quote: excerpt, gap: null })) };
+      },
+    });
+    const run = () => runCreatorScriptBuildResearchEditorialCoordinator({ ownerId, buildId, dependencies: deps });
+    if (fixture.blocked) {
+      await assert.rejects(run, /CREATOR_SCRIPT_BUILD_PREFREEZE_GROUNDING_BLOCKED/u);
+      assert.equal(scoped.build.checkpoints.editorial.outputReference, null);
+      assert.equal(evaluations, 0);
+    } else {
+      assert.equal((await run()).build.state, "EDITORIAL_COMPILED");
+      assert.equal(evaluations, 1);
+    }
+  }
+  console.log("PREFREEZE_GROUNDING_OMISSION=PASS gapped and trimmed highlights cannot support a factual claim");
+}
+
+{
+  const text = "Assuming all operators comply, the survey projects 240 trips in Bristol in 2024.";
+  const source = { ...researchOutput.sources[0], summary: text };
+  const hash = value => createHash("sha256").update(value).digest("hex");
+  const documentSha256 = hash("<p>" + text + "</p>");
+  const rawEnd = text.length + 7;
+  const requiredOriginalSources = [{ sourceId: source.sourceId, url: source.url, documentSha256,
+    blocks: [{ start: 0, end: text.length, rawStart: 0, rawEnd, sha256: hash(text) }] }];
+  const intent = createCreatorResearchIntentFromBrief(
+    `Required original source: ${source.url}\nOriginal-source blocks <${source.url}> ${documentSha256} 0-${rawEnd}`,
+  );
+  const verifiedSnapshot = createCreatorScriptBuildSnapshot({
+    ...snapshot, strategy: { ...snapshot.strategy, researchIntent: intent },
+  });
+  const metadata = { ...buildRecord(), snapshot: verifiedSnapshot,
+    idempotencyKey: createCreatorScriptBuildIdempotencyKey({ ownerId, snapshot: verifiedSnapshot }) };
+  const paraphrase = "If every operator complies, the survey projects 240 trips for Bristol in 2024.";
+  for (const claimText of [text, paraphrase, text.replace("Bristol", "Leeds"), text.replace("240", "420"),
+    text.replace("Assuming all operators comply, the", "The"), text + " This caused a new law."]) {
+    const scoped = new MemoryRepository(metadata);
+    const evaluations = [];
+    const { deps } = dependencies(scoped, {
+      executeResearch: async () => ({ ...researchOutput, sources: [source], requiredOriginalSources }),
+      executeEditorialProposal: async input => ({ proposal: { items: [{
+        claim: { text: claimText, claimType: "FACT", propositionKind: "document_assertion",
+          origin: { attributedEntity: null, referencedWork: source.url } },
+        evidenceSelections: [{ sourceId: source.sourceId, spanId: input.candidateSpans[0].spanId,
+          stance: "supports", contextNote: null }],
+      }] } }),
+      executeEditorialGrounding: async (input, operationId, fixedRecovery) => {
+        assert.equal(input.policy, "creator-editorial-source-bound-components-v1");
+        assert.equal(input.pairs.length, 1);
+        const [pair] = input.pairs;
+        const badScope = claimText.includes("Leeds") || claimText.includes("new law");
+        const response = {
+          plan: { claims: [{ claimId: pair.claimId, components: [claimText] }] },
+          assessment: { claims: [{ claimId: pair.claimId, scope: badScope ? "incomplete" : "complete",
+            gap: badScope ? "The claim introduces a location or legal result absent from the source." : null,
+            components: [{ text: claimText, proof: [{ evidenceId: pair.evidenceId, quote: pair.excerpt, cell: null }] }],
+          }] },
+        };
+        evaluations.push({ input, operationId, fixedRecovery: fixedRecovery ?? null,
+          supported: validateEditorialGrounding(input, response).materialSupport.has(pair.claimId) });
+        return response;
+      },
+    });
+    const run = () => runCreatorScriptBuildResearchEditorialCoordinator({ ownerId, buildId, dependencies: deps });
+    if (claimText === text || claimText === paraphrase) {
+      assert.equal((await run()).build.state, "EDITORIAL_COMPILED");
+      assert.equal(evaluations.length, 1);
+      assert.equal(evaluations[0].fixedRecovery, null);
+      assert.equal(evaluations[0].supported, true);
+    } else {
+      await assert.rejects(run, /CREATOR_SCRIPT_BUILD_PREFREEZE_GROUNDING_BLOCKED/u);
+      assert.equal(scoped.build.checkpoints.editorial.outputReference, null);
+      const [initial, recovery] = evaluations;
+      assert.equal(evaluations.length, 2);
+      assert.equal(initial.fixedRecovery, null);
+      assert.equal(initial.supported, false);
+      assert.equal(recovery.supported, false);
+      assert.equal(recovery.fixedRecovery.policy, FIXED_EDITORIAL_RECOVERY_POLICY);
+      assert.deepEqual(recovery.fixedRecovery.priorGaps.map(entry => entry.claimId),
+        [initial.input.pairs[0].claimId]);
+      assert.deepEqual(recovery.input, initial.input);
+      assert.notEqual(recovery.operationId, initial.operationId);
+    }
+    for (const evaluation of evaluations) {
+      const issued = scoped.operations.get(evaluation.operationId);
+      assert.equal(issued.state, "COMPLETED");
+      assert.equal(issued.operationType, "creator_editorial_grounding_attempt");
+      assert.equal(createCreatorScriptBuildOperationId(issued), evaluation.operationId);
+    }
+    const identities = evaluations.map(evaluation => evaluation.operationId);
+    const journalSize = scoped.operations.size;
+    await run();
+    assert.deepEqual(evaluations.map(evaluation => evaluation.operationId), identities);
+    assert.equal(scoped.operations.size, journalSize);
+    console.log("SOURCE_BOUND_COMPONENTS_RECEIPT", JSON.stringify({
+      claimText, buildState: scoped.build.state, mockedEvaluations: evaluations.map((evaluation, index) => ({
+        ordinal: index + 1, operationId: evaluation.operationId, fixed: evaluation.fixedRecovery,
+        pairIds: evaluation.input.pairs.map(pair => pair.claimId), supported: evaluation.supported,
+      })), repeatedInvocationAddedOperations: 0,
+    }));
+  }
+  console.log("SOURCE_BOUND_COMPONENTS=PASS verbatim and paraphrase; unsupported facts and removed conditions blocked");
+}
+
+{
+  const url = "https://example.test/schedules";
+  const source = { sourceId: "web:" + url, url };
+  const html = '<table><tbody><tr><td colspan="2" style="vertical-align:top"><em>Group A</em></td><td colspan="2">Group B</td></tr><tr><td>Phase</td><td>2040</td><td>Phase</td><td>2050</td></tr></tbody></table>';
+  const document = content => ({ sourceId: source.sourceId, url, content, contentType: "text/html",
+    acquisition: "trusted_fetch", expectedSha256: createHash("sha256").update(content).digest("hex") });
+  const [table] = readOriginalSourceHtmlBlocks(document(html)).filter(block => block.text.startsWith('{"columns":'));
+  assert(table);
+  assert.deepEqual(JSON.parse(table.text), { columns: [["Group A", 2], ["Group B", 2]], rows: [["Phase", "2040", "Phase", "2050"]] });
+  const evidence = { evidenceId: "fixture", sourceId: source.sourceId, excerpt: table.text,
+    locator: { section: null, page: null, timecodeStartSec: null, timecodeEndSec: null } };
+  const verify = (item, htmlBlock) => verifyOriginalSourceEvidence({ source, evidence: item, htmlBlock, document: document(html) });
+  assert.equal(verify(evidence, table.locator).state, "source_verified");
+  assert.equal(verify({ ...evidence, excerpt: table.text.replace("2040", "2041") }, table.locator).state, "rejected");
+  assert.equal(verify(evidence, { ...table.locator, start: table.locator.start + 1 }).state, "rejected");
+  for (const invalidTable of [html.replace("vertical-align:top", "display:none"),
+      html.replace("<td>2050", '<td rowspan="2">2050'), html.replace("<td>2050</td>", "")]) {
+    assert(!readOriginalSourceHtmlBlocks(document(invalidTable)).some(block => block.text.startsWith('{"columns":')));
+  }
+  const withNote = html.replace("2040", "2040*") + "<p>* Some parties use 2042.</p>";
+  const marked = readOriginalSourceHtmlBlocks(document(withNote)).find(block => block.text.startsWith('{"columns":'));
+  assert(marked);
+  const [note] = JSON.parse(marked.text).notes;
+  assert.deepEqual(note.cells, [[0, 1]]);
+  assert.match(withNote.slice(note.start, note.end), /Some parties/u);
+  assert(!readOriginalSourceHtmlBlocks(document(withNote.replace("* Some", "† Some")))
+    .some(block => block.text.startsWith('{"columns":')));
+  assert(!readOriginalSourceHtmlBlocks(document(withNote.replace("<p>*", "<p>Other text.</p><p>*")))
+    .some(block => block.text.startsWith('{"columns":')));
+  console.log("EXACT_ORIGINAL_TABLE=PASS cell binding, attached notes and tamper, hidden, rowspan and ragged negatives");
+}
+
+{
+  const snippets = ["The assessment projects 4 °C of warming in 2100.", "The scenario has no emissions controls."];
+  const pieces = [snippets[0], "The comparison uses no emissions controls."];
+  const source = { ...researchOutput.sources[0], summary: snippets.join(" ") };
+  const digest = text => createHash("sha256").update(text).digest("hex");
+  const receipt = { sourceId: source.sourceId, url: source.url, documentSha256: digest(source.summary),
+    blocks: snippets.map((text, index) => {
+      const start = index ? snippets[0].length + 1 : 0;
+      return { start, end: start + text.length, rawStart: start, rawEnd: start + text.length, sha256: digest(text) };
+    }) };
+  const graph = {
+    version: "0.10H-1B", sources: [source],
+    claims: [{ claimId: "fixture-claim", text: pieces.join(" "), claimType: "FACT",
+      propositionKind: "world_state", origin: { attributedEntity: null, referencedWork: null } }],
+    evidence: snippets.map((excerpt, index) => ({
+      evidenceId: "excerpt-" + index, sourceId: source.sourceId, excerpt,
+      locator: { page: null, section: null, timecodeStartSec: null, timecodeEndSec: null }, contextNote: null,
+    })),
+    links: snippets.map((_, index) => ({ claimId: "fixture-claim", evidenceId: "excerpt-" + index, stance: "supports" })),
+  };
+  const input = createEditorialGroundingInput(graph, [receipt]);
+  const report = index => ({
+    plan: { claims: [{ claimId: "fixture-claim", components: pieces }] },
+    assessment: { claims: [{ claimId: "fixture-claim", scope: "complete", gap: null,
+      components: pieces.map((text, part) => {
+        const cited = part ? index : 0;
+        return { text, proof: [{ evidenceId: "excerpt-" + cited, quote: snippets[cited], cell: null }] };
+      }),
+    }] },
+  });
+  const evaluate = sourceReport => projectEditorialGrounding({
+    graph, sourceAssessments: [], review: validateEditorialGrounding(input, sourceReport),
+  });
+  const resolved = evaluate(report(1));
+  assert.equal(resolved.blocked.length, 0);
+  assert.deepEqual(resolved.graph.claims[0].materialSupport.map(component => component.evidenceIds), [["excerpt-0"], ["excerpt-1"]]);
+  assert.equal(evaluate(report(0)).blocked.length, 1, "a genuine projection quote alone cannot cover the comparator");
+  const forged = report(1);
+  forged.assessment.claims[0].components[1].proof[0].evidenceId = "foreign-excerpt";
+  assert.throws(() => evaluate(forged), /GROUNDING_RESPONSE_INVALID/u);
+  console.log("VERIFIED_COMPOSITE=PASS two distinct citations required; partial and foreign exact quotes cannot authorize the whole");
+}
+
+// An immutable capture receipt must match the explicit format in the frozen
+// brief on both fresh work and resume. No editorial dispatch on mismatch.
+{
+  const hash = value => createHash("sha256").update(value).digest("hex");
+  const phrase = "Remembering is reconstructive rather than a literal replay.";
+  const url = researchOutput.sources[0].url;
+  const raw = Buffer.from("<!doctype html><html><body><p>" + phrase + "</p></body></html>");
+  const documentSha256 = hash(raw);
+  const acquiredAt = "2026-12-10T00:00:00.000Z";
+  const v1 = { format: "html-capture-v1", url, acquiredAt, contentType: "text/html; charset=utf-8",
+    documentSha256, downloadedBase64: raw.toString("base64") };
+  v1.captureSha256 = hash(serializeHtmlSourceCapture(v1));
+  const v2 = createHtmlSourceCaptureV2(raw, { url, acquiredAt, documentSha256 });
+  const formatCases = [
+    { receipt: v1, selected: v1.format, valid: true },
+    { receipt: v2, selected: v2.format, valid: true },
+    { receipt: v2, selected: v1.format, valid: false },
+    { receipt: v1, selected: v2.format, valid: false },
+    { receipt: v2, selected: v2.format, missing: true, valid: false },
+  ];
+  let checked = 0;
+  for (const state of ["REQUESTED", "SNAPSHOTTED", "RESEARCH_READY"]) {
+    for (const item of formatCases) {
+      const capture = item.receipt;
+      const document = rehydrateHtmlSourceCapture(url, documentSha256, capture);
+      const block = readOriginalSourceHtmlBlocks(document).find(x => x.text === phrase);
+      assert(block);
+      const source = { ...researchOutput.sources[0], sourceId: document.sourceId, summary: phrase };
+      const requiredOriginalSources = [{ sourceId: source.sourceId, url, documentSha256,
+        htmlCapture: capture, blocks: [{ start: 0, end: phrase.length,
+          rawStart: block.locator.start, rawEnd: block.locator.end, sha256: hash(phrase) }] }];
+      const intent = createCreatorResearchIntentFromBrief(
+        "Required original source: " + url + "\nOriginal-source blocks <" + url + "> " +
+        documentSha256 + " " + item.selected + " " + capture.captureSha256 + " " +
+        block.locator.start + "-" + block.locator.end);
+      const selected = createCreatorScriptBuildSnapshot({ ...snapshot,
+        strategy: { ...snapshot.strategy, researchIntent: intent } });
+      const output = { ...researchOutput, sources: [source],
+        lanes: researchOutput.lanes.map(lane => ({ ...lane, sourceIds: [source.sourceId] })),
+        ...(item.missing ? {} : { requiredOriginalSources }) };
+      const initial = { ...buildRecord(state), snapshot: selected,
+        idempotencyKey: createCreatorScriptBuildIdempotencyKey({ ownerId, snapshot: selected }) };
+      if (state !== "REQUESTED") {
+        initial.checkpoints = { research: {
+          checkpointId: createCreatorScriptBuildCheckpointId({ buildId, stage: "research", contractVersion: "creator-script-build-research-checkpoint-v1" }),
+          stage: "research", status: "COMPLETED", contractVersion: "creator-script-build-research-checkpoint-v1",
+          operationId: null, outputReference: { version: "0.19E2A-research-checkpoint-output-v1", result: output },
+          diagnostics: {}, startedAt: revision, completedAt: revision,
+        } };
+      }
+      const repository = new MemoryRepository(initial);
+      let researchCalls = 0, editorialCalls = 0;
+      const { deps } = dependencies(repository, {
+        executeResearch: async () => { researchCalls++; return output; },
+        executeEditorialProposal: async input => {
+          editorialCalls++;
+          const span = input.candidateSpans.find(x => x.sourceId === source.sourceId);
+          assert(span);
+          return { proposal: { items: [{
+            claim: { text: phrase, claimType: "FACT", propositionKind: "world_state",
+              origin: { attributedEntity: null, referencedWork: null } },
+            evidenceSelections: [{ sourceId: source.sourceId, spanId: span.spanId, stance: "supports", contextNote: null }],
+          }] } };
+        },
+      });
+      const run = () => runCreatorScriptBuildResearchEditorialCoordinator({ ownerId, buildId, dependencies: deps });
+      if (item.valid) {
+        assert.equal((await run()).build.state, "EDITORIAL_COMPILED");
+        assert.equal(editorialCalls, 1);
+      } else {
+        await assert.rejects(run, /RESEARCH_RESULT_INVALID|REQUIRED_SOURCE_RECEIPT_MISSING/u);
+        assert.equal(editorialCalls, 0);
+      }
+      assert.equal(researchCalls, state === "REQUESTED" ? 1 : 0);
+      checked++;
+    }
+  }
+  console.log("M2_IMMUTABLE_CAPTURE_PLAN_AND_RESUME=" + checked + "/" + checked + " PASS");
 }
 
 console.log("Stage 0.19E2A research/editorial coordinator regression passed.");

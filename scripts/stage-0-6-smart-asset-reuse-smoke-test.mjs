@@ -6,14 +6,20 @@ import ts from "typescript";
 
 const production = readMountedWorkspacePanel("CreatorProductionPanel");
 const failures = [];
-const check = (condition, message) => { if (!condition) failures.push(message); };
+let checkCount = 0;
+const check = (condition, message) => {
+  checkCount++;
+  if (!condition) failures.push(message);
+};
 const read = (file) => fs.readFileSync(file, "utf8");
 const helperSource = read("lib/creator/projectAssets.ts");
 const component = read("components/create/CreatorProjectAssets.tsx");
 const editor = read("components/create/CreatorEditor.tsx");
 const page = read("app/create/page.tsx");
 const saveRoute = read("app/api/save-project/route.ts");
-const packageJson = JSON.parse(read("package.json"));
+const packageBytes = fs.readFileSync("package.json");
+const packageLockBytes = fs.readFileSync("package-lock.json");
+const packageJson = JSON.parse(packageBytes.toString("utf8"));
 
 const transpiled = ts.transpileModule(helperSource, {
   compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
@@ -63,9 +69,25 @@ check(!/supabase|create table|migration/i.test(helperSource + component), "no da
 // SHA256 c78fdc671808f55bc3ef9be878c0f3920da3415bd45a483ece123b47f7c0408f.
 // Later reviewed work legitimately added Geist; Sprint 20 only upgrades Next.
 // Retain the "no new dependencies" requirement against the immutable reviewed pre-upgrade baseline, and reject
-// every other version/addition/removal. P0 separately pins package.json bytes.
+// every other version/addition/removal. Required-source HTML adds only the pinned parser.
+// P0 separately pins package.json bytes.
 const sprint20BaselinePackage = JSON.parse(sprint20GitShow("git", ["show", "ba55a5bdc65d9016f88f65b6411de35c9acbff97:package.json"], { encoding: "utf8" }));
-const sprint20ReviewedPackageSha = "4fc0a29353bca1f0dba78ca3e3b6651926e697e6f48912d4ceb1986c28451b7e";
+const reviewedRequiredSourcePackageSha = "f2289769958caadb62c1b3b5389b6eadd01da1328eda54fd62c6ead091a16fe5";
+const reviewedScientificV2PackageSha = "cbc3f26384bd8697f7ce79ac0a9ec3f3e8991e6b9a94deed03f9fb4107f21869";
+const reviewedToolingPackageSha = "b0c34db91ade189634960787efe7a4881f9bcf2b627f1765d51887acccc525ac";
+const reviewedToolingLockSha = "ec30c4fe0fd759d6067f6a1a5413ac36de7c8f0aaac7e83b5c1e39572b6c2eee";
+const reviewedScientificV2Command = Buffer.from('    "test:scientific-v2-offline": "node --experimental-strip-types scripts/scientific-runtime-v2-test.mjs",\n');
+const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
+function matchesReviewedManifest(bytes, lockBytes = packageLockBytes) {
+  const digest = sha256(bytes);
+  if (digest === reviewedRequiredSourcePackageSha) return true;
+  if (digest === reviewedToolingPackageSha) return sha256(lockBytes) === reviewedToolingLockSha;
+  if (digest !== reviewedScientificV2PackageSha) return false;
+  const offset = bytes.indexOf(reviewedScientificV2Command);
+  if (offset === -1) return false;
+  const end = offset + reviewedScientificV2Command.length;
+  return sha256(Buffer.concat([bytes.subarray(0, offset), bytes.subarray(end)])) === reviewedRequiredSourcePackageSha;
+}
 function sprint20MatchesOnlyApprovedUpgrade(candidate, baseline, changedKey, oldVersion, newVersion) {
   if (!candidate || !baseline || baseline[changedKey] !== oldVersion || candidate[changedKey] !== newVersion) return false;
   const keys = Object.keys(baseline);
@@ -73,29 +95,48 @@ function sprint20MatchesOnlyApprovedUpgrade(candidate, baseline, changedKey, old
   return keys.every((key) => Object.prototype.hasOwnProperty.call(candidate, key) &&
     candidate[key] === (key === changedKey ? newVersion : baseline[key]));
 }
+function matchesReviewedRuntimeDependencies(candidate) {
+  const { parse5, ...remaining } = candidate;
+  return parse5 === "7.3.0" &&
+    sprint20MatchesOnlyApprovedUpgrade(remaining, sprint20BaselinePackage.dependencies, "next", "16.2.3", "16.4.6");
+}
 check(
-  createHash("sha256").update(fs.readFileSync("package.json")).digest("hex") === sprint20ReviewedPackageSha,
-  "only the reviewed exact Sprint 20 package manifest is admitted",
+  matchesReviewedManifest(packageBytes),
+  "only the exact reviewed manifests and the pinned tooling lockfile are admitted",
 );
+if (sha256(packageBytes) === reviewedToolingPackageSha) {
+  check(!matchesReviewedManifest(packageBytes, Buffer.concat([packageLockBytes, Buffer.from("\n")])),
+    "negative control: tooling lockfile drift rejected");
+}
+check(!matchesReviewedManifest(Buffer.concat([packageBytes, Buffer.from("\n")])),
+  "negative control: whitespace-only manifest drift rejected");
+check(!matchesReviewedManifest(Buffer.from(JSON.stringify({ ...packageJson, scripts: {
+  ...packageJson.scripts,
+  "test:scientific-v2-offline": "node scripts/unreviewed-test.mjs",
+} }, null, 2) + "\n")), "negative control: unreviewed scientific test command rejected");
 check(
-  sprint20MatchesOnlyApprovedUpgrade(packageJson.dependencies, sprint20BaselinePackage.dependencies, "next", "16.2.3", "16.4.6"),
-  "no package dependency introduced; only reviewed Next.js upgrade admitted",
+  matchesReviewedRuntimeDependencies(packageJson.dependencies),
+  "only the reviewed Next.js upgrade and exact HTML parser are admitted",
 );
 check(
   sprint20MatchesOnlyApprovedUpgrade(packageJson.devDependencies, sprint20BaselinePackage.devDependencies, "eslint-config-next", "16.2.3", "16.4.6"),
   "no unreviewed dev dependency introduced or changed",
 );
 check(
-  !sprint20MatchesOnlyApprovedUpgrade({ ...packageJson.dependencies, "unreviewed-new-dependency": "1.0.0" }, sprint20BaselinePackage.dependencies, "next", "16.2.3", "16.4.6"),
+  !matchesReviewedRuntimeDependencies({ ...packageJson.dependencies, "unreviewed-new-dependency": "1.0.0" }),
   "negative control: added runtime dependency rejected",
 );
 check(
-  !sprint20MatchesOnlyApprovedUpgrade({ ...packageJson.dependencies, next: "16.2.3" }, sprint20BaselinePackage.dependencies, "next", "16.2.3", "16.4.6"),
+  !matchesReviewedRuntimeDependencies({ ...packageJson.dependencies, next: "16.2.3" }),
   "negative control: vulnerable Next.js downgrade rejected",
 );
 check(
-  !sprint20MatchesOnlyApprovedUpgrade({ ...packageJson.dependencies, openai: "0.0.0" }, sprint20BaselinePackage.dependencies, "next", "16.2.3", "16.4.6"),
+  !matchesReviewedRuntimeDependencies({ ...packageJson.dependencies, openai: "0.0.0" }),
   "negative control: unrelated runtime dependency mutation rejected",
+);
+check(
+  !matchesReviewedRuntimeDependencies({ ...packageJson.dependencies, parse5: "7.3.1" }),
+  "negative control: unreviewed HTML parser version rejected",
 );
 check(
   !sprint20MatchesOnlyApprovedUpgrade({ ...packageJson.devDependencies, "eslint-config-next": "16.2.3" }, sprint20BaselinePackage.devDependencies, "eslint-config-next", "16.2.3", "16.4.6"),
@@ -110,4 +151,4 @@ if (failures.length) {
   process.exit(1);
 }
 
-console.log("Stage 0.6A smart asset reuse smoke test passed (24 checks).");
+console.log(`Stage 0.6A smart asset reuse smoke test passed (${checkCount} checks).`);

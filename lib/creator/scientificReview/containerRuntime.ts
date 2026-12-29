@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { scientificSha256 } from "./authorityContracts.ts";
 import { scientificCalculationFail } from "./calculationContracts.ts";
+import { assertScientificRuntimeExecutionAllowed } from "./betaExecutionBoundary.ts";
 
 export const SCIENTIFIC_CONTAINER_RUNTIME_VERSION = "stage-5e1g-b-container-runtime-v1" as const;
 
@@ -187,6 +188,7 @@ export async function loadScientificContainerRuntimeManifest(): Promise<Scientif
 }
 
 export function buildScientificContainerInvocation(manifestValue: unknown): ScientificContainerInvocation {
+  assertScientificRuntimeExecutionAllowed();
   const manifest = validateScientificContainerRuntimeManifest(manifestValue);
   if (manifest.status !== "READY" || !manifest.image.reference || !manifest.image.repoDigest) {
     scientificCalculationFail("CONTAINER_RUNTIME_NOT_PROVISIONED");
@@ -226,6 +228,7 @@ export function buildScientificContainerInvocation(manifestValue: unknown): Scie
 }
 
 export async function assertScientificContainerRuntimeReady(): Promise<ScientificContainerInvocation> {
+  assertScientificRuntimeExecutionAllowed();
   const manifest = await loadScientificContainerRuntimeManifest();
   return buildScientificContainerInvocation(manifest);
 }

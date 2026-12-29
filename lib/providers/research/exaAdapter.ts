@@ -34,8 +34,7 @@ function clean(value: unknown, maxLength: number) {
 }
 
 function numeric(value: unknown) {
-  const parsed = Number(value);
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
 }
 
 function sourceAdapterId(category: ResearchSearchCategory): ResearchSourceAdapterId {

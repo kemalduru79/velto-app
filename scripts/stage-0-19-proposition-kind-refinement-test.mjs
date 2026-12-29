@@ -11,7 +11,7 @@ import { resolveClaimAuthority } from "../lib/research/claimAuthorityResolver.ts
 import { recoverCreatorScriptBuildEditorialAdjudication as recover } from "../lib/creator/creatorScriptBuildProviderContract.ts";
 import { createCreatorScriptBuildEditorialRecoveryContext, CREATOR_SCRIPT_BUILD_EDITORIAL_ADJUDICATION_POLICY_VERSION } from "../lib/creator/creatorScriptBuildEditorialAdjudicationRecovery.ts";
 import { runCreatorScriptBuildResearchEditorialCoordinator } from "../lib/creator/creatorScriptBuildResearchEditorialCoordinator.ts";
-import { ownerId, buildId, clone, MemoryRepository, buildRecord, createSnapshot, authorityFixture } from "./test-support/creator-script-repair-replay.mjs";
+import { ownerId, buildId, clone, MemoryRepository, buildRecord, createSnapshot, authorityFixture, seedPendingEditorialParent } from "./test-support/creator-script-repair-replay.mjs";
 
 const origin = Object.freeze({ attributedEntity: "Daniel Susskind", referencedWork: "c4ejournal source" });
 const emptyOrigin = Object.freeze({ attributedEntity: null, referencedWork: null });
@@ -33,9 +33,12 @@ const one = (initial={},adjudicated={}) => reconcile({
 })[0];
 const concreteDisagreement = error => error instanceof ClaimPropositionAuthorityDisagreementError &&
   error.message.startsWith("EDITORIAL_CLAIM_ORIGIN_DISAGREEMENT:");
+const adjudicationAttempts = repository => [...repository.operations.values()]
+  .filter(operation => operation.operationType === "creator_editorial_adjudication_attempt");
+
 function harness(initialClaims=fixture.initialClaims,adjudication=fixture.adjudication) {
   const repository = new MemoryRepository(buildRecord(createSnapshot()));
-  const recovery = createCreatorScriptBuildEditorialRecoveryContext({repository,build:repository.build,parentOperationId:"frozen-refinement-parent",assertAuthority:async()=>{}}).context;
+  const recovery = createCreatorScriptBuildEditorialRecoveryContext({repository,build:repository.build,parentOperationId:seedPendingEditorialParent(repository,"frozen-refinement-parent"),assertAuthority:async()=>{}}).context;
   const items=initialClaims.map((c,index)=>({claim:{text:c.text,claimType:c.claimType,propositionKind:c.propositionKind,origin:c.origin},
     evidenceSelections:[{sourceId:"source-c4e",spanId:`span-${index+1}`,stance:"supports",contextNote:"Frozen selected evidence."}]}));
   const authority=freeze({claims:clone(initialClaims),sources:[{sourceId:"source-c4e",title:"c4ejournal source"}],
@@ -59,7 +62,7 @@ test("frozen live eight-kind set reconciles with one concrete adjudication and u
   assert.equal(result.proposal.items[0].claim.propositionKind,"attributed_statement");
   assert.equal(researchClaimRequiresPrimarySource(result.proposal.items[0].claim),true);
   assert.equal(JSON.stringify({items:h.items,authority:h.authority}),before);
-  const attempts=[...h.repository.operations.values()];assert.equal(attempts.length,1);assert.equal(attempts[0].resultReference.outcome.accepted,true);
+  const attempts=adjudicationAttempts(h.repository);assert.equal(attempts.length,1);assert.equal(attempts[0].resultReference.outcome.accepted,true);
   assert.deepEqual(await h.execute(),result);assert.equal(h.calls(),1);
   assert.equal(h.repository.build.resultAuthority,null);assert.equal(h.repository.build.checkpoints.persistence,undefined);
 });
@@ -119,7 +122,7 @@ test("concrete rejection persists exact comparison and never uses abstention rec
   const changed={claims:[{...fixture.adjudication.claims[0],origin:{...origin,referencedWork:"Different work"}}]};
   const h=harness([fixture.initialClaims[0]],changed);
   await assert.rejects(h.execute(),e=>e.code === "CREATOR_SCRIPT_BUILD_CLAIM_ORIGIN_ADJUDICATION_INVALID");assert.equal(h.calls(),1);
-  const outcome=[...h.repository.operations.values()][0].resultReference.outcome;
+  const outcome=adjudicationAttempts(h.repository)[0].resultReference.outcome;
   assert.equal(outcome.recoverable,false);assert.match(outcome.rejection.rejectionReason,/^EDITORIAL_CLAIM_ORIGIN_DISAGREEMENT:/u);
   assert.deepEqual(outcome.rejection.comparisons[0],{
     proposalItemId:"proposal-item-1",claimText:liveText,claimType:"FACT",initialKind:"original_research_result",initialOrigin:origin,
@@ -151,7 +154,7 @@ test("actual world-state abstention still uses the existing two-attempt recovery
     return {claims:[{claimId:initial.claimId,propositionKind:ordinal===1?"ambiguous":"world_state",origin:emptyOrigin}]};
   });
   assert.equal((await h.execute()).proposal.items[0].claim.propositionKind,"world_state");assert.equal(h.calls(),2);
-  const outcomes=[...h.repository.operations.values()].map(o=>o.resultReference.outcome);
+  const outcomes=adjudicationAttempts(h.repository).map(o=>o.resultReference.outcome);
   assert.equal(outcomes[0].accepted,false);assert.equal(outcomes[0].recoverable,true);assert.equal(outcomes[1].accepted,true);
 });
 

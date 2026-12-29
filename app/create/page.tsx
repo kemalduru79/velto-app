@@ -55,7 +55,7 @@ import type {CreatorBuildEditorialReview, CreatorEditorialReviewDecision} from "
 // X.7.23 Final Visual Cohesion Pass: reduced section density and refined hierarchy for X7 closure.
 import { CreatorProjectSaveError, readCreatorProjectSaveResponse, creatorProjectSaveFailureDiagnostic, creatorProjectSaveRecoveryMessage } from "@/lib/creator/projectSaveErrors";
 import { resolveCreatorFinalExportRevisionAdvance } from "@/lib/creator/creatorFinalExportPersistence";
-import { useCallback, useLayoutEffect, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { toCreatorPublishingMetadataPackage } from "@/lib/creator/publishingMetadataPayload";
 import { useRouter } from "next/navigation";
 import { CreatorCounterEvidenceReview } from "@/components/create/CreatorCounterEvidenceReview";
@@ -370,6 +370,7 @@ import {
   creatorScriptBuildProgressMessage,
   creatorScriptBuildV2ClientEnabled,
   creatorScriptBuildV2RecoveryMessage,
+  installCreatorScriptBuildDraft,
   runCreatorScriptBuildV2,
 } from "@/lib/creator/creatorScriptBuildClient";
 import { createCreatorProjectReadiness } from "@/lib/creator/projectReadiness";
@@ -4202,7 +4203,15 @@ function CreateWorkspace({ onStartNewProject }: CreateWorkspaceProps) {
   const [error, setError] = useState("");
   const [editorialResearchReview,setEditorialResearchReview]=useState<CreatorBuildEditorialReview|null>(null);
   const editorialResearchResolver=useRef<((decision:CreatorEditorialReviewDecision|null)=>void)|null>(null);
-  const [creatorScriptDraftPreview,setCreatorScriptDraftPreview]=useState<CreatorScript|null>(null);
+  const [creatorScriptDraftPreview, setCreatorScriptDraftPreview] = useState<{
+    script: CreatorScript;
+    buildId: string;
+    draftFingerprint: string;
+    origin: Readonly<{ projectId: string; generation: number }>;
+    expectedProjectUpdatedAt: string;
+  } | null>(null);
+  const [creatorDraftInstalling, setCreatorDraftInstalling] = useState(false);
+  const creatorDraftInstallFlightRef = useRef(false);
   const finishEditorialResearchReview=(decision:CreatorEditorialReviewDecision|null)=>{
     const resolve=editorialResearchResolver.current;editorialResearchResolver.current=null;
     setEditorialResearchReview(null);resolve?.(decision);
@@ -15463,7 +15472,74 @@ const generateSceneImage = async (
   };
 
 
+  const handleInstallCreatorScriptDraft = async (event: React.MouseEvent<HTMLButtonElement>) => {
+    const draft = creatorScriptDraftPreview;
+    if (!event.isTrusted || !draft || creatorDraftInstallFlightRef.current ||
+        suspendAutosaveRef.current || isHydratingRef.current) return;
+    const active = () => isCreatorProjectOperationActive(draft.origin, {
+      projectId: currentProjectIdRef.current,
+      generation: projectGenerationRef.current,
+    });
+    const draftIsCurrent = () => active() && !isHydratingRef.current &&
+      draft.script.strategyFingerprint === counterReviewStrategyRef.current &&
+      projectUpdatedAtRef.current === draft.expectedProjectUpdatedAt &&
+      creatorPersistenceCurrentRef.current &&
+      creatorAutosaveSemanticIntentRef.current === creatorAutosaveSemanticBaselineRef.current;
+    const locale = uiLanguage === "en" ? "en" : "tr";
+    creatorDraftInstallFlightRef.current = true;
+    setCreatorDraftInstalling(true);
+    setError("");
+    setSaveMessage("");
+    try {
+      await projectSaveQueueRef.current.catch(() => undefined);
+      const accessToken = await getAccessTokenOrThrow();
+      if (!draftIsCurrent()) {
+        throw new CreatorScriptBuildClientError({ code: "PROJECT_STALE", status: 409 });
+      }
+      const receipt = await installCreatorScriptBuildDraft({
+        accessToken,
+        projectId: draft.origin.projectId,
+        buildId: draft.buildId,
+        draftFingerprint: draft.draftFingerprint,
+      });
+      if (!active()) return;
+      setCreatorScriptDraftPreview(null);
+      if (!draftIsCurrent()) {
+        setError(locale === "en"
+          ? "The script was saved. Reopen the project to load it after reviewing your local edits."
+          : "Metin kaydedildi. Yerel düzenlemelerini kontrol ettikten sonra projeyi yeniden aç.");
+        return;
+      }
+      await loadProject(draft.origin.projectId);
+      if (currentProjectIdRef.current !== draft.origin.projectId ||
+          projectGenerationRef.current !== draft.origin.generation + 1) return;
+      if (projectUpdatedAtRef.current !== receipt.installedProjectRevision) {
+        setError(locale === "en"
+          ? "The script was saved. Review the latest project state before continuing."
+          : "Metin kaydedildi. Devam etmeden önce projenin güncel halini kontrol et.");
+        return;
+      }
+      setSaveMessage(locale === "en" ? "Script installed." : "Metin kaydedildi.");
+    } catch (error) {
+      if (!active()) return;
+      if (error instanceof CreatorScriptBuildClientError && error.code === "PROJECT_STALE") {
+        setError(locale === "en"
+          ? "The project has changed. Save any local edits, then rebuild and review a fresh draft."
+          : "Proje değişti. Yerel düzenlemelerini kaydet, ardından yeni bir taslak oluştur ve incele.");
+        return;
+      }
+      setError(creatorScriptBuildV2RecoveryMessage({
+        code: error instanceof CreatorScriptBuildClientError ? error.code : "BUILD_STATE_CONFLICT",
+        language: locale,
+      }));
+    } finally {
+      creatorDraftInstallFlightRef.current = false;
+      setCreatorDraftInstalling(false);
+    }
+  };
+
   const handleCreatorProductionPackage = async (event: React.MouseEvent<HTMLButtonElement>) => {
+    if (creatorDraftInstallFlightRef.current) return;
     const generationProjectId = currentProjectIdRef.current || currentProjectId;
     const generationRequestId = `${generationProjectId}:${projectGenerationRef.current}:${creatorScriptGenerationSequenceRef.current + 1}`;
     const generationReason = creatorScriptEditorialState === "stale" ? "explicit_rebuild" : "explicit_first_generation";
@@ -15559,10 +15635,12 @@ const generateSceneImage = async (
       if (!operationIsActive()) return;
 
       if (creatorScriptBuildV2ClientEnabled()) {
+        const expectedProjectUpdatedAt = projectUpdatedAtRef.current;
+        setCreatorScriptDraftPreview(null);
         const v2Result = await runCreatorScriptBuildV2({
           accessToken,
           projectId: operationOrigin.projectId,
-          expectedProjectUpdatedAt: projectUpdatedAtRef.current,
+          expectedProjectUpdatedAt,
           strategyFingerprint:creatorStrategyFingerprint,
           draftOnly:true,
           onEditorialReview:requestEditorialResearchReview,
@@ -15579,8 +15657,15 @@ const generateSceneImage = async (
         });
         if (!operationIsActive()) return;
 
-        if(v2Result.state==="ACCEPTED" && v2Result.disposition==="DRAFT_READY" && v2Result.creatorScript){
-          setCreatorScriptDraftPreview(normalizeCreatorScript(v2Result.creatorScript));
+        if (v2Result.state === "ACCEPTED" && v2Result.disposition === "DRAFT_READY" &&
+            v2Result.creatorScript && v2Result.draftFingerprint) {
+          setCreatorScriptDraftPreview({
+            script: normalizeCreatorScript(v2Result.creatorScript),
+            buildId: v2Result.buildId,
+            draftFingerprint: v2Result.draftFingerprint,
+            origin: operationOrigin,
+            expectedProjectUpdatedAt,
+          });
           setSaveMessage(uiLanguage==="en"?"Script draft ready. Your existing project is unchanged.":"Metin taslağı hazır. Mevcut projen değişmedi.");
           return;
         }
@@ -19581,6 +19666,45 @@ const generateSceneImage = async (
     creatorAutosaveSemanticBaselineRef.current = creatorAutosaveSemanticIntent;
   }
 
+  // Capture the save and feedback in the same commit that schedules this ticket.
+  const scheduleProjectAutosave = useEffectEvent((autosaveTicket: CreatorProjectAutosaveTicket) => {
+    autosaveTimerRef.current = setTimeout(async () => {
+      if (creatorDraftInstallFlightRef.current) return;
+      const autosaveGeneration = projectGenerationRef.current;
+      const persistedSemanticIntent = autosaveTicket.semanticKey;
+      if (!shouldDispatchCreatorProjectAutosave(autosaveTicket, {
+        projectId: currentProjectIdRef.current || currentProjectId,
+        expectedUpdatedAt: projectUpdatedAtRef.current,
+        generation: projectGenerationRef.current,
+        semanticKey: creatorAutosaveSemanticIntentRef.current,
+        baselineKey: creatorAutosaveSemanticBaselineRef.current,
+        conflictGeneration: projectSaveConflictGenerationRef.current,
+      })) return;
+      try {
+        const saveResult = await persistProject(false, {
+          persistScenes: shouldPersistCreatorSceneProjection({
+            authority: creatorSceneHydrationAuthorityRef.current,
+            sceneCount: scenes.length,
+          }),
+        }, autosaveTicket);
+        if (!saveResult) return;
+        if (autosaveGeneration !== projectGenerationRef.current) return;
+        creatorAutosaveSemanticBaselineRef.current = persistedSemanticIntent;
+        setSaveMessage(ui.autoSaved);
+      } catch (saveError) {
+        if (autosaveGeneration !== projectGenerationRef.current) return;
+        console.error("CREATOR_PROJECT_AUTOSAVE_FAILED", {
+          projectId: currentProjectIdRef.current || currentProjectId,
+          generation: autosaveGeneration,
+          expectedUpdatedAtPresent: Boolean(projectUpdatedAtRef.current),
+          ...creatorProjectSaveFailureDiagnostic(saveError),
+        });
+        setSaveMessage("");
+        setError(creatorProjectSaveRecoveryMessage(saveError, uiLanguage === "en" ? "en" : "tr"));
+      }
+    }, 2000);
+  });
+
   useEffect(() => {
     if (skipAutosaveRef.current) {
       skipAutosaveRef.current = false;
@@ -19591,7 +19715,7 @@ const generateSceneImage = async (
       return;
     }
 
-    if (suspendAutosaveRef.current) {
+    if (suspendAutosaveRef.current || creatorDraftInstallFlightRef.current) {
       return;
     }
 
@@ -19624,40 +19748,7 @@ const generateSceneImage = async (
       semanticKey: creatorAutosaveSemanticIntent,
     });
 
-    autosaveTimerRef.current = setTimeout(async () => {
-      const autosaveGeneration = projectGenerationRef.current;
-      const persistedSemanticIntent = creatorAutosaveSemanticIntent;
-      if (!shouldDispatchCreatorProjectAutosave(autosaveTicket, {
-        projectId: currentProjectIdRef.current || currentProjectId,
-        expectedUpdatedAt: projectUpdatedAtRef.current,
-        generation: projectGenerationRef.current,
-        semanticKey: creatorAutosaveSemanticIntentRef.current,
-        baselineKey: creatorAutosaveSemanticBaselineRef.current,
-        conflictGeneration: projectSaveConflictGenerationRef.current,
-      })) return;
-      try {
-        const saveResult = await persistProject(false, {
-          persistScenes: shouldPersistCreatorSceneProjection({
-            authority: creatorSceneHydrationAuthorityRef.current,
-            sceneCount: scenes.length,
-          }),
-        }, autosaveTicket);
-        if (!saveResult) return;
-        if (autosaveGeneration !== projectGenerationRef.current) return;
-        creatorAutosaveSemanticBaselineRef.current = persistedSemanticIntent;
-        setSaveMessage(ui.autoSaved);
-      } catch (saveError) {
-        if (autosaveGeneration !== projectGenerationRef.current) return;
-        console.error("CREATOR_PROJECT_AUTOSAVE_FAILED", {
-          projectId: currentProjectIdRef.current || currentProjectId,
-          generation: autosaveGeneration,
-          expectedUpdatedAtPresent: Boolean(projectUpdatedAtRef.current),
-          ...creatorProjectSaveFailureDiagnostic(saveError),
-        });
-        setSaveMessage("");
-        setError(creatorProjectSaveRecoveryMessage(saveError, uiLanguage === "en" ? "en" : "tr"));
-      }
-    }, 2000);
+    scheduleProjectAutosave(autosaveTicket);
 
     return () => {
       if (autosaveTimerRef.current) {
@@ -19704,6 +19795,7 @@ const generateSceneImage = async (
     currentProjectId,
     isCreatorLabFlow,
     creatorAutosaveSemanticIntent,
+    creatorDraftInstalling,
   ]);
 
   useEffect(() => {
@@ -21247,7 +21339,13 @@ const generateSceneImage = async (
         {sourceAuthorityReview.interrupted && <div role="alert"><p>The previous source review was interrupted. Your generation workflow has not resumed.</p><button type="button" onClick={sourceAuthorityReview.dismissInterruption}>Dismiss and restart manually using Generate</button></div>}
         {sourceAuthorityReview.pending && <CreatorSourceAuthorityReview key={sourceAuthorityReview.pending.snapshotDigest} pending={sourceAuthorityReview.pending} onCancel={sourceAuthorityReview.cancel} onContinue={sourceAuthorityReview.complete} />}
         {editorialResearchReview && <CreatorCounterEvidenceReview key={editorialResearchReview.reviewId} review={editorialResearchReview.counterReview} editorialReview={editorialResearchReview} onDecision={()=>finishEditorialResearchReview(null)} onEditorialDecision={finishEditorialResearchReview} />}
-        {creatorScriptDraftPreview && <CreatorScriptDraftPreview script={creatorScriptDraftPreview} onClose={()=>setCreatorScriptDraftPreview(null)} />}
+        {creatorScriptDraftPreview && <CreatorScriptDraftPreview
+          script={creatorScriptDraftPreview.script}
+          onClose={() => setCreatorScriptDraftPreview(null)}
+          onInstall={handleInstallCreatorScriptDraft}
+          installing={creatorDraftInstalling}
+          language={uiLanguage === "en" ? "en" : "tr"}
+        />}
         {counterEvidenceReview && <CreatorCounterEvidenceReview key={counterEvidenceReview.snapshotFingerprint} review={counterEvidenceReview} onDecision={finishCounterEvidenceReview} />}
         {isCreatorLabFlow && (
           <style>{`

@@ -1,0 +1,114 @@
+name: Velto M2 Hosted Quality
+
+on:
+  push:
+    branches: [ci/m2-quality-exact-pins-followup]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: velto-m2-hosted-quality-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    name: Hosted Quality
+    if: ${{ github.run_attempt == 1 && github.event.created == true && github.event.deleted == false }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CI: "true"
+      NEXT_TELEMETRY_DISABLED: "1"
+      NEXT_PUBLIC_SUPABASE_URL: http://127.0.0.1:54321
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: ci-public-placeholder
+    steps:
+      - name: Check out branch with full history
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Admit exact candidate and deployment guard
+        shell: bash
+        run: |
+          set -euo pipefail
+          candidate=dfb06166e637e7032269ddff2007a634a52a0c22
+          tooling=8ebb892b02dd54b58f7af8f4acf011df0f14b878
+          application=7c8a2a09fbfe3c6fcae0f3136d21c454f6f46152
+          baseline=5b427f9a9c108458d16783dfe1222b59da587ce6
+          lint_base=e459fd0daa93a3e83d441455272f68407a162f69
+          test "$GITHUB_REPOSITORY" = kemalduru79/velto-p0-s20-ci-private
+          test "$GITHUB_REF" = refs/heads/ci/m2-quality-exact-pins-followup
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$candidate"
+          test "$(git show -s --format=%P "$candidate")" = "$tooling"
+          test "$(git show -s --format=%P "$tooling")" = "$application"
+          test "$(git show -s --format=%P "$application")" = "$baseline"
+          test "$(git show -s --format=%P "$baseline")" = "$lint_base"
+          git cat-file -e "${lint_base}^{commit}"
+          test "$(git rev-parse "${baseline}^{tree}")" = c08932a7fd345e7dd6e9eae7e0fbe25b0ac621db
+          test "$(git rev-parse "${application}^{tree}")" = 407d0feb03c93821d066dd74ddd1bcc15dc3fd86
+          test "$(git rev-parse "${candidate}^{tree}")" = 9047215a6b01460b06cd785f93f5dd70aa7bd00d
+          expected="$(printf '%s\n' .github/workflows/m2-hosted-quality.yml vercel.json | LC_ALL=C sort)"
+          test "$(git diff --name-only "$candidate" HEAD -- | LC_ALL=C sort)" = "$expected"
+          python3 -c 'import json; assert json.load(open("vercel.json"))["git"]["deploymentEnabled"]["ci/m2-quality-exact-pins-followup"] is False'
+          git checkout --detach "$candidate"
+          test -z "$(git status --porcelain)"
+          printf '%s  %s\n' ec30c4fe0fd759d6067f6a1a5413ac36de7c8f0aaac7e83b5c1e39572b6c2eee package-lock.json | sha256sum -c -
+          printf '{"before":"%s"}\n' "$lint_base" > "$RUNNER_TEMP/m2-reviewed-lint-event.json"
+
+      - name: Fetch and verify immutable P0 lint fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          source=86a624910d89e45bd72e8c5e77f56d6930e0a7ed
+          git fetch --no-tags --no-recurse-submodules https://github.com/kemalduru79/velto-app.git "$source"
+          test "$(git rev-parse FETCH_HEAD)" = "$source"
+          test "$(git rev-parse "${source}^{tree}")" = 0a3ca8046d7d632ab86daadb193e7a07e95794e0
+          while read -r commit digest; do
+            git merge-base --is-ancestor "$commit" "$source"
+            test "$(git show "${commit}:app/create/page.tsx" | sha256sum | cut -d ' ' -f 1)" = "$digest"
+          done <<'FIXTURES'
+          bc30a72440cfbeaafa5c3aac283bdaa5efd70656 5b2e0d8658b5b424c69ed353fe5f36e77109c67ff63ef45158eb22f94880976d
+          437ace33fc67ee96589424377363dc653fc494e4 ab431ae05d88ffb2333f2d846036629170ade376ea15789b736c91d388f56ce1
+          ab34d208ad1a6e9eaeae58d34a11b4e5c0f97e4e a06cd73219476612e64a79600806a40e000466ba5ac6a9d9418d23e991af3170
+          FIXTURES
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: "22.24.0"
+          package-manager-cache: false
+
+      - name: Install locked dependencies
+        run: npm ci
+
+      - name: Audit full and production-only locked dependencies
+        run: |
+          npm audit --package-lock-only --ignore-scripts --registry=https://registry.npmjs.org/
+          npm audit --package-lock-only --ignore-scripts --registry=https://registry.npmjs.org/ --omit=dev
+
+      - name: TypeScript
+        run: npm run typecheck
+
+      - name: P0 quality gate contracts
+        run: node scripts/p0-quality-gate-test.mjs
+
+      - name: No new lint debt against the reviewed baseline
+        run: GITHUB_EVENT_PATH="$RUNNER_TEMP/m2-reviewed-lint-event.json" npm run lint:changed
+
+      - name: Native Finance usage and margin regression
+        run: npm run test:stage-0-10f
+
+      - name: Confirm Docker Compose CLI
+        run: docker compose version
+
+      - name: Critical offline regressions
+        run: npm run test:ci-critical
+
+      - name: Production build
+        run: npm run build
+
+      - name: CI contract
+        run: npm run test:ci-contract

@@ -1,5 +1,6 @@
 import {
   assertCreatorScriptMatchesSectionPlan,
+  creatorScriptUsesNarrationCritique,
   createCreatorScriptNarrationAuthority,
   normalizeCreatorScript,
   type CreatorScript,
@@ -36,6 +37,8 @@ import {
   CreatorScriptBuildCoordinatorBlockedError,
 } from "./creatorScriptBuildResearchEditorialCoordinator.ts";
 import type { CreatorScriptBuildRepository } from "../persistence/creatorScriptBuilds/types.ts";
+import { createFinalSemanticReviewInput, type FinalSemanticReviewExecutor } from "./creatorScriptBuildFinalSemanticReview.ts";
+import { ensureFinalSemanticReview } from "./creatorScriptBuildFinalSemanticReviewJournal.ts";
 
 export const CREATOR_SCRIPT_BUILD_ACCEPTANCE_COORDINATOR_VERSION =
   "0.19E3C" as const;
@@ -78,6 +81,7 @@ export type CreatorScriptBuildAcceptanceCoordinatorDependencies = Readonly<{
     ownerId: string;
     projectId: string;
   }) => Promise<string | null>;
+  executeFinalSemanticReview?: FinalSemanticReviewExecutor;
   now?: () => string;
 }>;
 
@@ -216,6 +220,7 @@ function evaluateFinal(input: {
     script: input.script,
     sectionPlan: [...input.sectionPlan],
     language: input.snapshot.language,
+    checkRepeatedBodyNarration: creatorScriptUsesNarrationCritique(input.snapshot.contractVersions.creatorScriptNarrationCritique),
     narrationAuthority: createCreatorScriptNarrationAuthority({
       editorialContext: input.script.grounding.context,
       creatorProvidedText: [
@@ -932,6 +937,18 @@ export async function runCreatorScriptBuildAcceptanceCoordinator(input: {
       code: "CREATOR_SCRIPT_BUILD_REPAIR_PHASE_REQUIRED",
       buildId: build.buildId,
     });
+  }
+
+  // Semantic review covers the exact final (possibly repaired) script. The operation is journaled
+  // separately from the existing structural acceptance checkpoint, including checkpoint replay.
+  if (report.accepted) {
+    const value = createFinalSemanticReviewInput(script, generationInputFromCheckpoint(build));
+    const semanticBuild = build;
+    const semantic = await ensureFinalSemanticReview({ build: semanticBuild, value, repository: input.dependencies.repository,
+      execute: input.dependencies.executeFinalSemanticReview,
+      assertAuthority: () => assertCurrentProjectAuthority({ dependencies: input.dependencies, build: semanticBuild }) });
+    if (!semantic.accepted) return await failBuild({ repository: input.dependencies.repository, build,
+      category: "GROUNDING", code: "CREATOR_SCRIPT_BUILD_FINAL_SEMANTIC_REJECTED" });
   }
 
   if (existingCheckpoint?.status === "COMPLETED") {

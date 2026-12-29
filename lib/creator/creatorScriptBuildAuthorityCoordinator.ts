@@ -16,6 +16,7 @@ import {
   CreatorScriptBuildCoordinatorBlockedError,
   CreatorScriptBuildStageExecutionError,
   normalizeCreatorScriptBuildEditorialResultFromCheckpoint,
+  normalizeCreatorScriptBuildResearchResultFromCheckpoint,
   type CreatorScriptBuildEditorialStageResult,
 } from "./creatorScriptBuildResearchEditorialCoordinator.ts";
 import type { CreatorScriptBuildRepository } from "../persistence/creatorScriptBuilds/types.ts";
@@ -33,6 +34,7 @@ import type {
 import {
   applyEditorialPrimaryCoverageRepair,
   createEditorialPrimaryCoverageRepairContext,
+  selectEditorialPrimaryCoverageSpans,
   type EditorialPrimaryCoverageRepairContext,
   type EditorialPrimaryCoverageRepairResult,
 } from "../research/editorialPrimaryCoverageRepair.ts";
@@ -978,6 +980,18 @@ function assertCoordinatorContractAuthority(snapshot: CreatorScriptBuildSnapshot
   }
 }
 
+/** Compare full span provenance and order against the server's request policy. */
+export function assertCreatorScriptBuildPrimarySpanSelection(
+  candidateSpans: EditorialPrimaryCoverageRepairContext["candidateSpans"],
+  catalog: ReturnType<typeof createEditorialEvidenceSpanCatalog>,
+  requiredSpanIds: readonly string[] = [],
+) {
+  const expected = selectEditorialPrimaryCoverageSpans(catalog.spans, requiredSpanIds);
+  if (canonicalCreatorScriptBuildJson(candidateSpans) !== canonicalCreatorScriptBuildJson(expected)) {
+    throw new Error("CREATOR_SCRIPT_BUILD_PRIMARY_SPAN_CATALOG_MISMATCH");
+  }
+}
+
 export async function runCreatorScriptBuildAuthorityCoordinator(input: {
   ownerId: string;
   buildId: string;
@@ -1118,11 +1132,20 @@ export async function runCreatorScriptBuildAuthorityCoordinator(input: {
     build = acquired.build;
     acquisitionOperationId = acquired.operationId;
     let candidateSources: ResearchSource[];
+    let requiredSources: ReturnType<typeof normalizeCreatorScriptBuildResearchResultFromCheckpoint>["requiredOriginalSources"];
     try {
+      const researchCheckpoint = build.checkpoints.research;
+      requiredSources = researchCheckpoint?.status === "COMPLETED"
+        ? normalizeCreatorScriptBuildResearchResultFromCheckpoint(researchCheckpoint.outputReference).requiredOriginalSources
+        : undefined;
+      const requiredIds = new Set(requiredSources?.map(item => item.sourceId));
       candidateSources = deduplicateAcquiredSources({
         frozenGraph: editorial.graph,
         targets: acquisitionInput.targets,
-        acquiredSources: acquired.value as ResearchSource[],
+        acquiredSources: [
+          ...editorial.graph.sources.filter(source => requiredIds.has(source.sourceId)),
+          ...acquired.value as ResearchSource[],
+        ],
       });
     } catch {
       const failure = authorityFailure({
@@ -1140,6 +1163,9 @@ export async function runCreatorScriptBuildAuthorityCoordinator(input: {
 
     let context: EditorialPrimaryCoverageRepairContext;
     try {
+      const selected = requiredSources?.filter(item => candidateSources.some(source => source.sourceId === item.sourceId));
+      const verified = selected?.length ? selected : undefined;
+      const verifiedIds = new Set(verified?.map(source => source.sourceId));
       context = createEditorialPrimaryCoverageRepairContext({
         frozenGraph: editorial.graph,
         originalPrimaryRequiredClaimIds: initialAuthority.claims
@@ -1147,20 +1173,15 @@ export async function runCreatorScriptBuildAuthorityCoordinator(input: {
           .map((claim) => claim.claimId),
         candidateSources,
         creatorProfile: build.snapshot.creatorProfile,
-      });
+      }, verified);
       const catalog = createEditorialEvidenceSpanCatalog(
-        context.candidatePrimarySources,
+        context.candidatePrimarySources, verified,
       );
       spanCatalogVersion = catalog.version;
       segmentationVersion = catalog.segmentationVersion;
-      const contextSpanIds = context.candidateSpans.map((span) => span.spanId);
-      const catalogSpanIds = catalog.spans.map((span) => span.spanId);
-      if (
-        canonicalCreatorScriptBuildJson(contextSpanIds) !==
-          canonicalCreatorScriptBuildJson(catalogSpanIds)
-      ) {
-        throw new Error("CREATOR_SCRIPT_BUILD_PRIMARY_SPAN_CATALOG_MISMATCH");
-      }
+      assertCreatorScriptBuildPrimarySpanSelection(
+        context.candidateSpans, catalog, catalog.spans.filter(span => verifiedIds.has(span.sourceId)).map(span => span.spanId),
+      );
     } catch {
       const failure = authorityFailure({
         category: "GROUNDING",

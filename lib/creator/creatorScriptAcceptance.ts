@@ -101,6 +101,7 @@ export function evaluateCreatorScriptAcceptance(input: {
   // Only server callers that independently verified the active snapshot and
   // generation gate may supply this context; it is never read from a request.
   validatedContext?: CreatorScript["grounding"]["context"];
+  checkRepeatedBodyNarration?: boolean;
 }): CreatorScriptAcceptanceReport {
   const { script, sectionPlan } = input;
   const duration = getCreatorScriptDurationContractForScript(script, input.language);
@@ -236,6 +237,7 @@ export function evaluateCreatorScriptAcceptance(input: {
     for (const failure of getCreatorScriptEditorialDistinctivenessDiagnostics(
       script,
       sectionPlan,
+      { checkRepeatedBodyNarration: input.checkRepeatedBodyNarration },
     )) {
       violations.push({
         code: "EDITORIAL_DISTINCTIVENESS",
@@ -248,6 +250,10 @@ export function evaluateCreatorScriptAcceptance(input: {
           comparedSectionId: failure.comparedSectionId ?? null,
           meaningfulHeadingTokenCount: failure.meaningfulHeadingTokenCount,
           overlapRatio: failure.overlapRatio ?? null,
+          ...(failure.repeatedNarrationWords === undefined ? {} : {
+            repeatedNarrationWords: failure.repeatedNarrationWords,
+            acceptanceCondition: "Use distinct grounded narration for the current section's assigned role.",
+          }),
         },
       });
     }

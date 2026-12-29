@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { aggregateCreatorEconomicUsage, collectCreatorEconomicUsagePages, deriveProjectDuration } from "../lib/economics/usageAggregation.ts";
+import { aggregateCreatorEconomicUsage, qualifyCreatorEconomicUsageRead, deriveProjectDuration } from "../lib/economics/usageAggregation.ts";
 import { CREATOR_MARGIN_BENCHMARKS, CREATOR_MARGIN_BENCHMARK_VERSION, evaluateCreatorMarginHealth } from "../lib/economics/marginBenchmark.ts";
 import { evaluateCreatorEconomicAdmission, getCreatorMarginEnforcementMode } from "../lib/economics/economicAdmission.ts";
 
@@ -48,10 +48,42 @@ const monitorPending = evaluateCreatorEconomicAdmission({ ...baseAdmission, tier
 assert.equal(evaluateCreatorEconomicAdmission({ ...baseAdmission, aggregationComplete: false, enforcementMode: "guard" }).allowed, false); assert.equal(evaluateCreatorEconomicAdmission({ ...baseAdmission, aggregationComplete: false, enforcementMode: "monitor" }).allowed, true);
 
 const synthetic = Array.from({ length: 5007 }, (_, index) => ({ id: `row-${index}`, created_at: `2026-08-${String(22 - Math.floor(index / 1000)).padStart(2, "0")}T00:00:00Z`, project_id: index % 2 ? "project-a" : "project-b", operation_type: "creator_image", actual_provider_cost_usd: 1, cost_status: "exact" }));
-const paged = await collectCreatorEconomicUsagePages(async (from, to) => synthetic.slice(from, to + 1), { pageSize: 1000 }); assert.equal(paged.rows.length, 5007); assert.equal(new Set(paged.rows.map((row) => row.id)).size, 5007); assert.equal(aggregateCreatorEconomicUsage(paged.rows).actualProviderCogsUsd, 5007); assert.equal(paged.aggregationComplete, true);
-const capped = await collectCreatorEconomicUsagePages(async (from, to) => synthetic.slice(from, to + 1), { pageSize: 1000, maximumRows: 5000 }); const cappedUsage = aggregateCreatorEconomicUsage(capped.rows, undefined, capped); assert.equal(capped.aggregationComplete, false); assert.equal(capped.truncated, true); assert.equal(cappedUsage.costCoverageStatus, "insufficient");
+const whole = qualifyCreatorEconomicUsageRead(synthetic, 5007);
+assert.equal(aggregateCreatorEconomicUsage(whole.rows, undefined, whole).actualProviderCogsUsd, 5007);
+assert.equal(whole.aggregationComplete, true);
+const page = synthetic.slice(0, 1000);
+assert.deepEqual(qualifyCreatorEconomicUsageRead(page, page.length), {
+  rows: page, aggregationComplete: true, truncated: false,
+});
+assert.deepEqual(qualifyCreatorEconomicUsageRead([], 0), {
+  rows: [], aggregationComplete: true, truncated: false,
+});
+for (const count of [5007, null, Number.NaN, Infinity, 1000.5]) {
+  const partial = qualifyCreatorEconomicUsageRead(page, count);
+  assert.deepEqual(partial, { rows: page, aggregationComplete: false, truncated: true });
+  const coverage = aggregateCreatorEconomicUsage(partial.rows, undefined, partial);
+  assert.equal(coverage.costCoverageStatus, "insufficient");
+  assert.equal(evaluateCreatorEconomicAdmission({ ...baseAdmission, enforcementMode: "guard",
+    aggregationComplete: coverage.aggregationComplete }).allowed, false);
+}
+for (const [rejected, count] of [[null, 0], [[page[0], page[0]], 2], [[{ id: "" }], 1],
+  [[{ id: null }], 1], [page, 999], [[], -1]]) {
+  assert.deepEqual(qualifyCreatorEconomicUsageRead(rejected, count), {
+    rows: [], aggregationComplete: false, truncated: true,
+  });
+}
+assert.equal(aggregateCreatorEconomicUsage(page, undefined, { aggregationComplete: true, truncated: true }).aggregationComplete, false);
 assert.equal(synthetic.filter((row) => row.project_id === "project-a").length, 2503);
-const usageServiceSource = readFileSync(new URL("../lib/economics/usageService.server.ts", import.meta.url), "utf8"); assert.match(usageServiceSource, /\.eq\("project_id", input\.projectId\)/); assert.match(usageServiceSource, /getCreatorUsageWindowStart/); assert.match(usageServiceSource, /rolling_30_days/); assert.match(usageServiceSource, /\.order\("created_at"[\s\S]*\.order\("id"[\s\S]*\.range\(from, to\)/); assert.doesNotMatch(usageServiceSource, /\.limit\(5000\)/);
+const usageServiceSource = readFileSync(new URL("../lib/economics/usageService.server.ts", import.meta.url), "utf8");
+assert.match(usageServiceSource, /\.eq\("user_id", input\.userId\)/);
+assert.match(usageServiceSource, /\.eq\("project_id", input\.projectId\)/);
+assert.match(usageServiceSource, /getCreatorUsageWindowStart/);
+assert.match(usageServiceSource, /rolling_30_days/);
+assert.match(usageServiceSource, /\.select\([^\n]+\{ count: "exact" \}\)/);
+assert.match(usageServiceSource, /\.order\("created_at"[^\n]+\.order\("id"/);
+assert.equal(usageServiceSource.match(/\.from\("velto_creator_economic_operations"\)/g).length, 1);
+assert.match(usageServiceSource, /qualifyCreatorEconomicUsageRead\(operations\.data[^\n]*operations\.count/);
+assert.doesNotMatch(usageServiceSource, /\.range\(|count: "planned"|count: "estimated"/);
 const candidatePressure = readFileSync(new URL("../lib/video/creatorProfiles.ts", import.meta.url), "utf8"); assert.match(candidatePressure, /veo_lite_candidate[\s\S]*autoRoutingEnabled: false/); assert.match(candidatePressure, /seedance2_candidate[\s\S]*autoRoutingEnabled: false/);
 const route = readFileSync(new URL("../app/api/creator-usage/route.ts", import.meta.url), "utf8"); assert.match(route, /authenticateRequest/); assert.match(route, /getForOwner|PROJECT_NOT_FOUND/); assert.doesNotMatch(route, /benchmarkPriceUsd|knownProviderCogsUsd|byProviderModelProfile/);
 const boundary = readFileSync(new URL("../lib/security/creatorVideoTaskBindingBoundary.ts", import.meta.url), "utf8"); for (const field of ["enforcementMode", "benchmarkPriceUsd", "economicAdmission", "costOverride"]) assert.match(boundary, new RegExp(`"${field}"`));

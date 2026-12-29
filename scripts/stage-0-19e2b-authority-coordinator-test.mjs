@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { createHash } from "node:crypto";
 
 import {
   assertCreatorScriptBuildCheckpointIdentity,
@@ -13,6 +14,7 @@ import {
 import {
   CREATOR_SCRIPT_BUILD_AUTHORITY_CHECKPOINT_VERSION,
   CREATOR_SCRIPT_BUILD_PRIMARY_ACQUISITION_OPERATION_VERSION,
+  assertCreatorScriptBuildPrimarySpanSelection,
   createCreatorScriptBuildAuthoritySemanticFingerprint,
   createCreatorScriptBuildPrimaryAcquisitionInput,
   runCreatorScriptBuildAuthorityCoordinator,
@@ -758,6 +760,38 @@ for (const state of ["PENDING", "OUTCOME_UNCERTAIN", "FAILED"]) {
     candidateSources: [acquiredPrimarySource],
     creatorProfile: {},
   });
+  const catalog = createEditorialEvidenceSpanCatalog(context.candidatePrimarySources);
+  const selected = context.candidateSpans;
+  assert.ok(selected.length >= 2);
+  assert.doesNotThrow(() => assertCreatorScriptBuildPrimarySpanSelection(selected, catalog));
+  for (const invalid of [
+    [{ ...selected[0], spanId: "unreviewed-span" }, ...selected.slice(1)],
+    [{ ...selected[0], text: "Fabricated evidence." }, ...selected.slice(1)],
+    [{ ...selected[0], sourceId: secondarySource.sourceId }, ...selected.slice(1)],
+    [selected[0], selected[0], ...selected.slice(2)],
+    [...selected].reverse(),
+    selected.slice(1),
+  ]) {
+    assert.throws(
+      () => assertCreatorScriptBuildPrimarySpanSelection(invalid, catalog),
+      /CREATOR_SCRIPT_BUILD_PRIMARY_SPAN_CATALOG_MISMATCH/u,
+    );
+  }
+  assert.throws(() => createEditorialPrimaryCoverageRepairContext({
+    frozenGraph: graphValue,
+    originalPrimaryRequiredClaimIds: ["claim-primary"],
+    candidateSources: [acquiredPrimarySource],
+    creatorProfile: {},
+  }), /EDITORIAL_PRIMARY_COVERAGE_REQUIRED_CLAIMS_MISMATCH/u);
+  const incomplete = applyEditorialPrimaryCoverageRepair({
+    context,
+    selection: { repairs: [{ claimId: "claim-primary", spanId: selected[0].spanId }] },
+  });
+  assert.ok(incomplete.excludedPrimaryClaimIds.includes("claim-primary-second"));
+  assert.throws(() => applyEditorialPrimaryCoverageRepair({
+    context,
+    selection: { repairs: [{ claimId: "claim-primary", spanId: "unreviewed-span" }] },
+  }), /EDITORIAL_PRIMARY_COVERAGE_SPAN_NOT_ALLOWED/u);
   const spans = context.candidateSpans.filter((span) =>
     span.sourceId === acquiredPrimarySource.sourceId
   );
@@ -830,3 +864,62 @@ const secondCatalog = createEditorialEvidenceSpanCatalog([clone(acquiredPrimaryS
 assert.deepEqual(firstCatalog.spans.map((span) => span.spanId), secondCatalog.spans.map((span) => span.spanId));
 
 console.log("Stage 0.19E2B authority coordinator regression passed.");
+
+{
+  const { selectEditorialPrimaryCoverageSpans } = await import("../lib/research/editorialPrimaryCoverageRepair.ts");
+  const catalog = Array.from({ length: 130 }, (_, i) => ({
+    spanId: `span-${String(i).padStart(3, "0")}`, sourceId: "verified-test-catalog",
+    text: `Verified bounded candidate ${i}`, evidenceSpecificity: "abstract_or_conceptual",
+  }));
+  const reservations = [catalog[129].spanId, catalog[127].spanId];
+  const next = selectEditorialPrimaryCoverageSpans(catalog, reservations);
+  assert.equal(next.length, 120);
+  assert.equal(new Set(next.map(span => span.spanId)).size, 120);
+  assert.deepEqual(next.slice(0, 2), [catalog[127], catalog[129]]);
+  assert.deepEqual(selectEditorialPrimaryCoverageSpans(catalog.toReversed(), reservations.toReversed()), next);
+  assert.deepEqual(next.slice(2), catalog.slice(0, 118));
+  for (const invalid of [["span-unknown"], [reservations[0], reservations[0]], catalog.slice(0, 9).map(span => span.spanId)]) {
+    assert.throws(() => selectEditorialPrimaryCoverageSpans(catalog, invalid), /RESERVATION_INVALID/u);
+  }
+  assertCreatorScriptBuildPrimarySpanSelection(next, { spans: catalog }, reservations);
+  assert.throws(() => assertCreatorScriptBuildPrimarySpanSelection(next.toReversed(), { spans: catalog }, reservations), /CATALOG_MISMATCH/u);
+  console.log("REQUIRED_PRIMARY_RESERVATION=PASS cap, order, provenance and negative controls");
+}
+
+{
+  const hash = value => createHash("sha256").update(value).digest("hex");
+  const required = { ...acquiredPrimarySource, sourceId: `web:${acquiredPrimarySource.url}`, adapterId: "web" };
+  const original = graph();
+  const frozen = createResearchClaimEvidenceGraph({ ...original, sources: [...original.sources, required] });
+  const verifiedReceipt = {
+    sourceId: required.sourceId, url: required.url, documentSha256: hash("retained fixture HTML"),
+    blocks: [{ start: 0, end: required.summary.length, rawStart: 15, rawEnd: 160, sha256: hash(required.summary) }],
+  };
+  const initial = buildRecord(frozen);
+  initial.checkpoints.research = {
+    status: "COMPLETED",
+    outputReference: {
+      version: "0.19E2A-research-checkpoint-output-v1",
+      result: {
+        sources: [required], requiredOriginalSources: [verifiedReceipt],
+        lanes: [{ laneId: "required-original-source", purpose: "primary_source", required: true, status: "ready", sourceIds: [required.sourceId] }],
+      },
+    },
+  };
+  const repository = new MemoryRepository(initial);
+  const { deps, inputs } = dependencies(repository, {
+    executePrimaryAcquisition: async () => ({ version: "0.19E2B-primary-acquisition-result-v1", sources: [] }),
+    executePrimaryCoverageSelection: async input => {
+      const [candidate] = input.candidateSpans;
+      assert.equal(candidate.sourceId, required.sourceId);
+      assert.equal(candidate.text, required.summary);
+      return { repairs: [{ claimId: "claim-primary", spanId: candidate.spanId }] };
+    },
+  });
+  const result = await runCreatorScriptBuildAuthorityCoordinator({ ownerId, buildId, dependencies: deps });
+  assert.equal(result.build.state, "AUTHORITY_RESOLVED");
+  assert.equal(result.authority.finalAuthority.claims.find(claim => claim.claimId === "claim-primary").status, "SUPPORTED_PRIMARY");
+  assert.ok(inputs().lastSelectionInput);
+  assert.deepEqual(repository.build.checkpoints.research, initial.checkpoints.research);
+  console.log("FROZEN_REQUIRED_SOURCE_REUSE=PASS exact preexisting receipt survives discovery returning no source");
+}

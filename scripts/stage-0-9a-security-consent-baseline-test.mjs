@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
+import { CANONICAL_REPLACEMENT_MIGRATION, verifyCanonicalReplacementMigrationInventory } from "./quality/p0-workspace-scope.mjs";
 
 const STARTING_HEAD = "f8030a723ba13cfb488db1ddbf3e577ae92ef3ee";
 const read = (file) => fs.readFileSync(file, "utf8");
@@ -71,15 +73,17 @@ const reviewedPost09MigrationFiles = [
   "supabase/migrations/20261017190000_stage_2_historical_final_export_generations.sql",
 ];
 
+const changedMigrations = changedFiles.filter(
+  (file) =>
+    file.startsWith("supabase/migrations/") ||
+    file.startsWith("prisma/migrations/"),
+);
+const historicalMigrationChanges = changedMigrations.includes(CANONICAL_REPLACEMENT_MIGRATION)
+  ? verifyCanonicalReplacementMigrationInventory(changedMigrations)
+  : changedMigrations;
 assert.deepEqual(
-  changedFiles.filter(
-    (file) =>
-      file.startsWith("supabase/migrations/") ||
-      file.startsWith("prisma/migrations/"),
-  ),
-  reviewedPost09MigrationFiles.filter(
-    (file) => changedFiles.includes(file),
-  ),
+  historicalMigrationChanges,
+  reviewedPost09MigrationFiles.filter((file) => changedFiles.includes(file)),
 );
 assert.match(config, /X-Content-Type-Options[\s\S]*nosniff/);
 assert.match(config, /Referrer-Policy[\s\S]*strict-origin-when-cross-origin/);
@@ -130,9 +134,10 @@ assert.deepEqual(
   {
     ...basePackage.dependencies,
     geist: "1.7.2",
+    parse5: "7.3.0",
     next: "16.4.6",
   },
-  "only reviewed Geist and patched Next.js runtime dependencies may extend the Stage 0.9 baseline",
+  "only reviewed Geist, the pinned HTML parser and patched Next.js runtime dependencies may extend the Stage 0.9 baseline",
 );
 
 assert.deepEqual(
@@ -162,13 +167,26 @@ const reviewedCreditFiles = new Set([
   "lib/credits/creatorAccountingAdmission.ts",
   "lib/credits/serverMetering.ts",
 ]);
+// The separately hosted financial-boundary review admitted these exact bytes.
+const reviewedCreditBoundaryHashes = new Map([
+  ["lib/credits/engine.ts", "6f84c9ed24cfb8f2725c0bc39ca92c9abfe3ee00aedfd5511e9678814b4ddf3d"],
+  ["lib/credits/supabaseCreditRepository.ts", "d2f09c538c84eae3409e73bcc9590d3fd3311a55cbbd610930bf24e6d0e6923f"],
+]);
 for (const prefix of ["lib/providers/", "lib/credits/", "lib/queue/", "worker/"]) {
   const drifted = changedFiles.some((file) => {
     if (!file.startsWith(prefix)) return false;
     if (prefix === "lib/providers/") {
       return !reviewedProviderPrefixes.some((allowedPrefix) => file.startsWith(allowedPrefix));
     }
-    if (prefix === "lib/credits/") return !reviewedCreditFiles.has(file);
+    if (prefix === "lib/credits/") {
+      if (reviewedCreditFiles.has(file)) return false;
+      const approvedHash = reviewedCreditBoundaryHashes.get(file);
+      if (!approvedHash || !fs.lstatSync(file).isFile()) return true;
+      const currentHash = createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+      const indexedBytes = execFileSync("git", ["show", `:${file}`]);
+      const indexedHash = createHash("sha256").update(indexedBytes).digest("hex");
+      return currentHash !== approvedHash || indexedHash !== approvedHash;
+    }
     return true;
   });
   assert.equal(drifted, false, `${prefix} behavior drifted`);

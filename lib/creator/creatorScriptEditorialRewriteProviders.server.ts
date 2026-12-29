@@ -9,7 +9,7 @@ import { creatorScriptRefinementModelOptions, resolveCreatorScriptRefinementMode
 const record = (value: unknown) => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
 
 export function createCreatorScriptEditorialRewriteProviders(input: { ownerId: string; projectId: string }): CreatorScriptEditorialRewriteDependencies {
-  const buildProviders = createCreatorScriptBuildProviderExecutors(input);
+  const buildProviders = createCreatorScriptBuildProviderExecutors({ ...input, legacyRefinementResearch: true });
   const model = resolveCreatorScriptRefinementModel({ OPENAI_REFINEMENT_MODEL: process.env.OPENAI_REFINEMENT_MODEL, OPENAI_SCRIPT_MODEL: process.env.OPENAI_SCRIPT_MODEL, OPENAI_MODEL: process.env.OPENAI_MODEL });
   const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
   const call = async (operationType: string, system: string, user: unknown) => {

@@ -407,10 +407,17 @@ class MemoryRepository {
     }
 
     const expectedScript = this.build.resultAuthority.acceptance.script;
+    const priorState = readCreatorProjectState(this.project);
+    const priorRevision = priorState.strategy.script?.revision;
+    const installedRevision = priorRevision === undefined ? expectedScript.revision : priorRevision + 1;
+    const receipt = input.checkpoint.outputReference.result;
     assert.deepEqual(
       input.creatorProjectState.strategy.script,
-      serializable(expectedScript),
+      serializable({ ...expectedScript, revision: installedRevision }),
     );
+    assert.equal(receipt.previousScriptRevision, priorRevision);
+    assert.equal(receipt.scriptRevision, installedRevision);
+    assert.deepEqual(input.creatorProjectState.strategy.revisionHistory, priorState.strategy.revisionHistory);
 
     const committedRevision =
       this.options.committedProjectRevision || input.installedProjectRevision;
@@ -537,6 +544,7 @@ async function prepareAccepted(options = {}) {
     dependencies: {
       repository,
       getCurrentProjectRevision: async () => revision,
+      executeFinalSemanticReview: async (value) => ({ units: value.units.map(({ id }) => ({ id, verdict: "non_factual", proof: [], issue: null, reason: "Synthetic fixture only; journal lifecycle test, not semantic approval." })) }),
       now: () => acceptanceNow,
     },
   });
@@ -802,12 +810,26 @@ let persistedFixture;
   const acceptedScript = repository.build.resultAuthority.acceptance.script;
   const previousScript = normalizeCreatorScript({
     ...acceptedScript,
+    revision: 3,
     sections: acceptedScript.sections.map((section, index) =>
       index === 0
         ? { ...section, text: `${section.text} priorword.` }
         : section
     ),
   });
+  const history = [{
+    id: "prior-manual-edit",
+    fromRevision: 2,
+    toRevision: 3,
+    createdAt: revision,
+    origin: "manual",
+    changes: [{
+      sectionId: previousScript.sections[0].id,
+      sectionHeading: "Opening",
+      beforeText: "Earlier text.",
+      afterText: previousScript.sections[0].text,
+    }],
+  }];
   const current = readCreatorProjectState(repository.project);
   const previousState = {
     ...current,
@@ -815,6 +837,7 @@ let persistedFixture;
       ...current.strategy,
       strategyFingerprint: previousScript.strategyFingerprint,
       script: previousScript,
+      revisionHistory: history,
     },
     production: {
       ...current.production,
@@ -846,7 +869,12 @@ let persistedFixture;
     dependencies: persistenceDependencies(repository, projectRepository),
   });
   assert.equal(result.persistence.invalidatedProduction, true);
+  assert.equal(result.persistence.previousScriptRevision, 3);
+  assert.equal(result.persistence.scriptRevision, 4);
+  assert.deepEqual(result.build.resultAuthority.acceptance.script, acceptedScript);
   const installed = readCreatorProjectState(result.project);
+  assert.equal(installed.strategy.script.revision, 4);
+  assert.deepEqual(installed.strategy.revisionHistory, history);
   assert.deepEqual(installed.createReview.scenes, []);
   assert.deepEqual(installed.production.refinedScenes, []);
   assert.equal(installed.publish.packageDownloaded, false);
@@ -857,6 +885,15 @@ let persistedFixture;
   assert.deepEqual(result.project.refined_creator_scenes, []);
   assert.equal(result.project.exported_movie_url, null);
   assert.equal(result.project.export_signature, null);
+  const resumed = await runCreatorScriptBuildPersistenceCoordinator({
+    ownerId,
+    buildId,
+    dependencies: persistenceDependencies(repository, projectRepository),
+  });
+  assert.equal(resumed.disposition, "RESUMED");
+  assert.deepEqual(resumed.persistence, result.persistence);
+  assert.deepEqual(readCreatorProjectState(resumed.project).strategy.revisionHistory, history);
+  assert.equal(repository.persistCalls.length, 1);
 }
 
 // 25. Same script text does not destroy current production.
@@ -1019,6 +1056,10 @@ for (const state of [
     ),
     "utf8",
   );
+  const replacementMigrationSource = fs.readFileSync(
+    new URL("../supabase/migrations/20261129115622_creator_script_build_canonical_replacement.sql", import.meta.url),
+    "utf8",
+  );
 
   assert.match(
     typesSource,
@@ -1114,6 +1155,10 @@ for (const state of [
     revisionAuthorityMigrationSource,
     /drop\s+trigger|disable\s+trigger|create\s+or\s+replace\s+function\s+public\.set_updated_at_velto_projects/iu,
   );
+  assert.match(replacementMigrationSource, /if v_previous_script_revision is not null then[\s\S]*?insert into public\.velto_creator_production_snapshots/u);
+  assert.match(replacementMigrationSource, /insert into public\.velto_creator_production_snapshot_media_refs[\s\S]*?asset\.lifecycle_state = 'active'/u);
+  assert.match(replacementMigrationSource, /is distinct from v_previous_history/u);
+  assert.doesNotMatch(replacementMigrationSource, /security\s+definer|disable\s+trigger|disable\s+row\s+level\s+security/iu);
 }
 
 console.log("stage-0-19e4-creator-script-build-persistence-test: PASS");

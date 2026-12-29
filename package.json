@@ -13,6 +13,7 @@
     "test:issue-44-counter-review": "node --experimental-transform-types scripts/creator-issue-44-counter-review-test.mjs",
     "test:issue-42-evidence": "node --experimental-transform-types scripts/creator-issue-42-evidence-lifecycle-test.mjs",
     "test:ci-critical": "node scripts/stage-0-8a-critical-regression.mjs",
+    "test:scientific-v2-offline": "node --experimental-strip-types scripts/scientific-runtime-v2-test.mjs",
     "test:ci-scientific": "node --experimental-strip-types scripts/stage-5e1g-b-scientific-computing-test.mjs",
     "test:ci-contract": "node scripts/stage-0-8a-ci-contract-test.mjs",
     "ci:quality": "node scripts/stage-0-8a-quality.mjs",
@@ -157,6 +158,7 @@
     "hls.js": "1.6.16",
     "next": "16.4.6",
     "openai": "^6.39.1",
+    "parse5": "7.3.0",
     "react": "19.2.4",
     "react-dom": "19.2.4"
   },
@@ -169,5 +171,15 @@
     "eslint-config-next": "16.4.6",
     "tailwindcss": "^4",
     "typescript": "^5"
+  },
+  "overrides": {
+    "eslint-config-next": {
+      "typescript-eslint": {
+        ".": "8.73.0",
+        "@typescript-eslint/typescript-estree": {
+          "minimatch": "11.0.12"
+        }
+      }
+    }
   }
 }

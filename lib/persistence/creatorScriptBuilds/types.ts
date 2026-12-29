@@ -42,6 +42,13 @@ export type SaveCreatorScriptBuildCheckpointInput = {
   checkpoint: CreatorScriptBuildCheckpoint;
 };
 
+export type CreatorEditorialChildScope = {
+  ownerId: string;
+  buildId: string;
+  parentOperationId: string;
+  operationId: string;
+};
+
 export type RequestCreatorScriptBuildOperationInput = {
   ownerId: string;
   buildId: string;
@@ -49,6 +56,11 @@ export type RequestCreatorScriptBuildOperationInput = {
   operationType: string;
   semanticFingerprint: string;
   contractVersion: string;
+  editorialChild?: {
+    parentOperationId: string;
+    stepCanonicalJson: string;
+    firstStepCanonicalJson?: string;
+  };
 };
 
 export type TransitionCreatorScriptBuildOperationInput = {
@@ -59,6 +71,7 @@ export type TransitionCreatorScriptBuildOperationInput = {
   nextState: Exclude<CreatorScriptBuildOperationState, "PENDING">;
   resultReference?: CreatorScriptBuildJson | null;
   failure?: CreatorScriptBuildFailure | null;
+  editorialChild?: { parentOperationId: string; outcomeCanonicalJson?: string };
 };
 
 export type PersistAcceptedCreatorScriptBuildInput = {
@@ -89,6 +102,7 @@ export interface CreatorScriptBuildRepository {
   requestOperation(
     input: RequestCreatorScriptBuildOperationInput,
   ): Promise<{ operation: CreatorScriptBuildOperation; created: boolean }>;
+  admitEditorialChildDispatch(input: CreatorEditorialChildScope): Promise<void>;
   getOperationForOwner(
     operationId: string,
     buildId: string,

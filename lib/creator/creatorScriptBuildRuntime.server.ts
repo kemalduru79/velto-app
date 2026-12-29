@@ -1,4 +1,12 @@
-import {reviewForBuild, applyBuildEditorialReview, type CreatorBuildEditorialReview, type CreatorEditorialReviewDecision} from "./creatorScriptBuildEditorialReview.ts";
+import { createHash } from "node:crypto";
+import {
+  applyBuildEditorialReview,
+  CREATOR_BUILD_EDITORIAL_REVIEW_VERSION,
+  hasLegacyBuildEditorialReview,
+  reviewForBuild,
+  type CreatorBuildEditorialReview,
+  type CreatorEditorialReviewDecision,
+} from "./creatorScriptBuildEditorialReview.ts";
 import {normalizeCreatorScriptBuildAuthorityResultFromCheckpoint} from "./creatorScriptBuildAuthorityCoordinator.ts";
 import {
   creatorScriptBuildIsTerminal,
@@ -44,13 +52,19 @@ import type {
   ProjectRepository,
 } from "../persistence/projects/types.ts";
 
+import type { CreatorScriptBuildEditorialGroundingExecutor } from "./creatorScriptBuildEditorialGrounding.ts";
+import { createFinalSemanticReviewInput, type FinalSemanticReviewExecutor } from "./creatorScriptBuildFinalSemanticReview.ts";
+import { assertFinalSemanticReceipt } from "./creatorScriptBuildFinalSemanticReviewJournal.ts";
+
 export type CreatorScriptBuildProviderExecutors = Readonly<{
   executeResearch: CreatorScriptBuildResearchExecutor;
   executeEditorialProposal: CreatorScriptBuildEditorialProposalExecutor;
+  executeEditorialGrounding?: CreatorScriptBuildEditorialGroundingExecutor;
   executePrimaryAcquisition: CreatorScriptBuildPrimaryAcquisitionExecutor;
   executePrimaryCoverageSelection: CreatorScriptBuildPrimarySelectionExecutor;
   executeScriptGeneration: CreatorScriptBuildScriptGenerationExecutor;
   executeScriptRepair: CreatorScriptBuildScriptRepairExecutor;
+  executeFinalSemanticReview?: FinalSemanticReviewExecutor;
 }>;
 
 export type CreatorScriptBuildRuntimeCoordinatorRunners = Readonly<{
@@ -85,6 +99,7 @@ export type CreatorScriptBuildStatusProjection = Readonly<{
   projectUpdatedAt?: string;
   editorialReview?: CreatorBuildEditorialReview;
   creatorScript?: unknown;
+  draftFingerprint?: string;
   persistence?: Readonly<{ installedProjectRevision: string }>;
 }>;
 
@@ -96,6 +111,32 @@ const defaultRunners: CreatorScriptBuildRuntimeCoordinatorRunners = {
   acceptance: runCreatorScriptBuildAcceptanceCoordinator,
   persistence: runCreatorScriptBuildPersistenceCoordinator,
 };
+
+function acceptedDraft(build: CreatorScriptBuildRecord) {
+  const authority = normalizeCreatorScriptBuildAcceptedResultAuthority({
+    value: build.resultAuthority,
+    snapshot: build.snapshot,
+  });
+  const decision = generationInputFromCheckpoint(build).editorialReviewDecision;
+  applyBuildEditorialReview({
+    buildId: build.buildId,
+    snapshot: build.snapshot,
+    authority: normalizeCreatorScriptBuildAuthorityResultFromCheckpoint(
+      build.checkpoints.authority?.outputReference || null,
+    ),
+    decision,
+  });
+  const fingerprint = createHash("sha256").update(canonicalCreatorScriptBuildJson({
+    version: "creator-script-build-draft-install-v1",
+    buildId: build.buildId,
+    ownerId: build.ownerId,
+    projectId: build.projectId,
+    expectedProjectRevision: build.snapshot.expectedProjectRevision,
+    decision,
+    authority: build.resultAuthority,
+  })).digest("hex");
+  return { authority, fingerprint };
+}
 
 function boundedFailure(build: CreatorScriptBuildRecord) {
   return build.failure
@@ -168,8 +209,21 @@ export function createCreatorScriptBuildRuntime(
   const request = async (input: {
     ownerId: string;
     snapshot: CreatorScriptBuildSnapshot;
-  }): Promise<RequestCreatorScriptBuildResult> =>
-    dependencies.buildRepository.request(input);
+  }): Promise<RequestCreatorScriptBuildResult> => {
+    const requested = await dependencies.buildRepository.request(input);
+    if (requested.created || !hasLegacyBuildEditorialReview(requested.build)) return requested;
+
+    // Keep the old record and all its checkpoints. Only a retry of an actual
+    // legacy draft gets a fresh, deterministic snapshot identity.
+    const snapshot = Object.freeze({
+      ...input.snapshot,
+      contractVersions: Object.freeze({
+        ...input.snapshot.contractVersions,
+        creatorScriptEditorialReviewRecovery: CREATOR_BUILD_EDITORIAL_REVIEW_VERSION,
+      }),
+    });
+    return dependencies.buildRepository.request({ ownerId: input.ownerId, snapshot });
+  };
 
   const advance = async (input: { ownerId: string; buildId: string; editorialReviewDecision?: CreatorEditorialReviewDecision; draftOnly?: boolean }) => {
     const initial = await getForOwner(input.ownerId, input.buildId);
@@ -184,6 +238,7 @@ export function createCreatorScriptBuildRuntime(
     if (["AUTHORITY_RESOLVED","SCRIPT_GENERATED","REPAIRING","ACCEPTED"].includes(initial.state)) {
       const revision=await getCurrentProjectRevision({ownerId:input.ownerId,projectId:initial.projectId});
       if(revision!==initial.snapshot.expectedProjectRevision)throw Error("PROJECT_STALE");
+      if (hasLegacyBuildEditorialReview(initial)) throw Error("CREATOR_EDITORIAL_DRAFT_REBUILD_REQUIRED");
       const view=reviewForBuild(initial);
       if(!input.editorialReviewDecision)return {...await status(input),disposition:"EDITORIAL_REVIEW_REQUIRED",editorialReview:view};
       applyBuildEditorialReview({buildId:initial.buildId,snapshot:initial.snapshot,authority:normalizeCreatorScriptBuildAuthorityResultFromCheckpoint(initial.checkpoints.authority?.outputReference||null),decision:input.editorialReviewDecision});
@@ -192,10 +247,16 @@ export function createCreatorScriptBuildRuntime(
         if(canonicalCreatorScriptBuildJson(generationInput.editorialReviewDecision)!==canonicalCreatorScriptBuildJson(input.editorialReviewDecision))throw Error("CREATOR_EDITORIAL_REVIEW_INVALID_OR_STALE");
       }
       if(initial.state==="ACCEPTED"){
-        const accepted=normalizeCreatorScriptBuildAcceptedResultAuthority({value:initial.resultAuthority,snapshot:initial.snapshot});
-        // Editorial approval authorizes a draft, never project installation.
-        // Do not trust a request flag as permission to overwrite production.
-        return {...await status(input),terminal:true,disposition:"DRAFT_READY",creatorScript:accepted.acceptance.script};
+        const { authority, fingerprint } = acceptedDraft(initial);
+        const projection = await status(input);
+        if (projection.state !== "ACCEPTED") return projection;
+        return {
+          ...projection,
+          terminal: true,
+          disposition: "DRAFT_READY",
+          creatorScript: authority.acceptance.script,
+          draftFingerprint: fingerprint,
+        };
       }
     }
     let result: { build: CreatorScriptBuildRecord };
@@ -210,6 +271,7 @@ export function createCreatorScriptBuildRuntime(
             ...common,
             executeResearch: dependencies.providers.executeResearch,
             executeEditorialProposal: dependencies.providers.executeEditorialProposal,
+            executeEditorialGrounding: dependencies.providers.executeEditorialGrounding,
           },
         });
         break;
@@ -248,21 +310,11 @@ export function createCreatorScriptBuildRuntime(
         if (repaired.state === "SCRIPT_GENERATED" || repaired.state === "REPAIRING") {
           result = await runners.acceptance({
             ...input,
-            dependencies: common,
+            dependencies: { ...common, executeFinalSemanticReview: dependencies.providers.executeFinalSemanticReview },
           });
         }
         break;
       }
-      case "ACCEPTED":
-        result = await runners.persistence({
-          ...input,
-          dependencies: {
-            buildRepository: dependencies.buildRepository,
-            projectRepository: dependencies.projectRepository,
-            ...(dependencies.now ? { now: dependencies.now } : {}),
-          },
-        });
-        break;
         default:
           return status({ ...input, disposition: "TERMINAL_NOOP" });
       }
@@ -284,7 +336,50 @@ export function createCreatorScriptBuildRuntime(
     });
   };
 
-  return Object.freeze({ request, advance, status, getForOwner });
+  const install = async (input: {
+    ownerId: string;
+    buildId: string;
+    projectId: string;
+    draftFingerprint: string;
+  }) => {
+    const initial = await getForOwner(input.ownerId, input.buildId);
+    if (initial.projectId !== input.projectId) throw Error("CREATOR_SCRIPT_BUILD_NOT_FOUND");
+    if (initial.state === "STALE") throw Error("PROJECT_STALE");
+    if (hasLegacyBuildEditorialReview(initial)) throw Error("CREATOR_EDITORIAL_DRAFT_REBUILD_REQUIRED");
+    if (
+      (initial.state !== "ACCEPTED" && initial.state !== "PERSISTED") ||
+      acceptedDraft(initial).fingerprint !== input.draftFingerprint
+    ) {
+      throw Error("CREATOR_SCRIPT_BUILD_INSTALL_STATE_INVALID");
+    }
+    if (initial.state === "PERSISTED") {
+      return status({ ...input, disposition: "INSTALL_REPLAYED" });
+    }
+    // Previously installed drafts are untouched; a not-yet-installed draft must carry an exact
+    // successful semantic receipt. No provider calls or implicit acceptance during installation.
+    await assertFinalSemanticReceipt({ build: initial, repository: dependencies.buildRepository,
+      value: createFinalSemanticReviewInput(acceptedDraft(initial).authority.acceptance.script, generationInputFromCheckpoint(initial)) });
+    try {
+      await runners.persistence({
+        ownerId: input.ownerId,
+        buildId: input.buildId,
+        dependencies: {
+          buildRepository: dependencies.buildRepository,
+          projectRepository: dependencies.projectRepository,
+          ...(dependencies.now ? { now: dependencies.now } : {}),
+        },
+      });
+    } catch (error) {
+      // A competing retry may already have installed these exact reviewed bytes.
+      const current = await getForOwner(input.ownerId, input.buildId);
+      if (current.state !== "PERSISTED" ||
+          acceptedDraft(current).fingerprint !== input.draftFingerprint) throw error;
+      return status({ ...input, disposition: "INSTALL_REPLAYED" });
+    }
+    return status({ ...input, disposition: "INSTALLED" });
+  };
+
+  return Object.freeze({ request, advance, install, status, getForOwner });
 }
 
 export type CreatorScriptBuildRuntime = ReturnType<

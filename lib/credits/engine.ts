@@ -26,7 +26,7 @@ export class CreditEngineError extends Error {
 }
 
 function asPositiveInteger(value: number, field: string) {
-  if (!Number.isInteger(value) || value <= 0) {
+  if (!Number.isSafeInteger(value) || value <= 0) {
     throw new CreditEngineError(
       `${field} pozitif bir tam sayı olmalı.`,
       "INVALID_INPUT",

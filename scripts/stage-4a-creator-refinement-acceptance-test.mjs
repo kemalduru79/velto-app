@@ -4,7 +4,7 @@ import { createJiti } from "jiti";
 import { createCreatorScript, getCreatorScriptDurationContractForScript } from "../lib/creator/creatorScript.ts";
 import { attachCreatorProjectState, buildCreatorProjectState, readCreatorProjectState } from "../lib/creator/projectState.ts";
 import { createCreatorScriptRefinementAcceptanceObserver } from "../lib/creator/creatorScriptRefinementAcceptance.ts";
-import { assessOriginalSourceClaimAuthority, verifyOriginalSourceEvidence } from "../lib/research/originalSourceEvidence.ts";
+import { assessOriginalSourceClaimAuthority, readOriginalSourceHtmlBlocks, verifyOriginalSourceEvidence } from "../lib/research/originalSourceEvidence.ts";
 
 const words = (prefix, count) => Array.from({ length: count }, (_, index) => `${prefix}${index}`).join(" ");
 const source = { sourceId: "academic:paper-1", adapterId: "academic", mediaKind: "paper", externalId: "paper-1", title: "Original paper", url: "https://research.test/paper-1", publisher: "Research Press", author: "A. Author", publishedAt: "2026-01-01", language: "en", summary: "Discovery summary only.", thumbnailUrl: null, durationSec: null, metrics: {}, sourceMetadata: {} };
@@ -21,6 +21,45 @@ const unknownAuthority = verifyOriginalSourceEvidence({ source, evidence: eviden
 assert.equal(verified.state, "source_verified");
 assert.equal(documentContent.slice(verified.locator.start, verified.locator.end), passage);
 assert.equal(secondVerified.state, "source_verified", "multiple passages in one document are independently verified");
+const htmlExcerpt = "The projection kept CO₂ emissions at 5.6 Gt yr⁻¹ in 2100 and warming below 0.4 °C.";
+const htmlParagraph = "<p>The projection kept CO<sub>2</sub> emissions at 5.6 Gt yr<sup>-1</sup> in 2100 and warming below 0.4 &deg;C.</p>";
+const html = `<!doctype html><title>Report</title>${htmlParagraph}`;
+const htmlDocument = (content) => ({ ...document, content, acquisition: "trusted_fetch", contentType: "text/html; charset=utf-8", expectedSha256: createHash("sha256").update(content).digest("hex") });
+const htmlEvidence = { ...evidence[0], excerpt: htmlExcerpt };
+const verifyHtml = (content, candidate = htmlEvidence, htmlBlock) => verifyOriginalSourceEvidence({
+  source, evidence: candidate, document: htmlDocument(content), ...(htmlBlock ? { htmlBlock } : {}),
+});
+const htmlVerified = verifyHtml(html);
+assert.equal(htmlVerified.state, "source_verified");
+assert.equal(html.slice(htmlVerified.locator.start, htmlVerified.locator.end), htmlParagraph);
+assert.equal(htmlVerified.htmlProjection.blockTextSha256, createHash("sha256").update(htmlExcerpt).digest("hex"));
+assert.equal(htmlVerified.htmlProjection.textRange.end, htmlExcerpt.length);
+assert.equal(verifyHtml(html, { ...htmlEvidence, excerpt: htmlExcerpt.replace("5.6", "6.5") }).state, "rejected");
+assert.equal(verifyHtml(html, { ...htmlEvidence, excerpt: htmlExcerpt.replace("yr⁻¹", "yr¹") }).state, "rejected");
+assert.equal(verifyHtml(html, { ...htmlEvidence, excerpt: htmlExcerpt.replace("°C", "°F") }).state, "rejected");
+assert.equal(verifyHtml(html, { ...htmlEvidence, sourceId: "wrong-source" }).reason, "EVIDENCE_SOURCE_IDENTITY_MISMATCH");
+assert.equal(verifyHtml(html, htmlEvidence, { ...htmlVerified.locator, end: htmlVerified.locator.end - 1 }).state, "rejected");
+assert.equal(verifyOriginalSourceEvidence({ source, evidence: htmlEvidence, document: { ...htmlDocument(html), content: html.replace("5.6", "6.5") } }).reason, "SOURCE_DOCUMENT_FINGERPRINT_MISMATCH");
+assert.equal(verifyOriginalSourceEvidence({ source, evidence: htmlEvidence, document: { ...htmlDocument(html), expectedSha256: undefined } }).state, "rejected");
+for (const container of ["script", "style", "template", "textarea", "noscript"]) {
+  assert.equal(verifyHtml(`<${container}>${htmlParagraph}</${container}>`).state, "rejected", container);
+}
+assert.equal(verifyHtml(`<!-- ${htmlParagraph} -->`).state, "rejected");
+assert.equal(verifyHtml(`<section hidden>${htmlParagraph}</section>`).state, "rejected");
+assert.equal(verifyHtml(htmlParagraph.replace(" and warming", "</p><p>and warming")).state, "rejected");
+assert.equal(verifyHtml(html + htmlParagraph).state, "requires_review");
+assert.equal(verifyHtml(html + htmlParagraph, htmlEvidence, htmlVerified.locator).state, "source_verified");
+assert.deepEqual(readOriginalSourceHtmlBlocks({ ...htmlDocument(html), contentType: "application/pdf" }), []);
+const tamperedProjection = { ...htmlVerified, htmlProjection: { ...htmlVerified.htmlProjection, blockTextSha256: "0".repeat(64) } };
+const htmlClaim = { claimId: "html-claim", claimType: "FACT", text: htmlExcerpt, supportingEvidenceIds: [htmlEvidence.evidenceId] };
+const assessHtml = fidelity => assessOriginalSourceClaimAuthority({
+  claim: htmlClaim, evidence: [htmlEvidence], sources: [source], fidelity: [fidelity],
+  semanticAssessment: { status: "supported", evidenceIds: [htmlEvidence.evidenceId] },
+});
+assert.equal(assessHtml(htmlVerified).status, "accepted");
+assert.equal(assessHtml(tamperedProjection).reason, "ORIGINAL_SOURCE_EVIDENCE_BINDING_INVALID");
+assert.equal(assessHtml({ ...htmlVerified, locator: { ...htmlVerified.locator, start: 0 } }).reason, "ORIGINAL_SOURCE_EVIDENCE_BINDING_INVALID");
+
 const fabricatedEvidence = { ...evidence[0], evidenceId: "evidence-fabricated", excerpt: "A fabricated passage that does not occur in the original source document." };
 assert.equal(verifyOriginalSourceEvidence({ source, evidence: fabricatedEvidence, document }).state, "rejected");
 assert.equal(verifyOriginalSourceEvidence({ source, evidence: evidence[0], document: { ...document, sourceId: "wrong-source" } }).state, "rejected");

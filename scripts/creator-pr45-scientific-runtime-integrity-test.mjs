@@ -41,7 +41,7 @@ assert.equal(scientificSha256(fs.readFileSync(new URL('../'+manifest.workerPath,
 const container=validateScientificContainerRuntimeManifest(JSON.parse(fs.readFileSync(new URL('../lib/creator/scientificReview/scientificComputeContainerRuntime.v1.json',import.meta.url))));
 assert.equal(container.status,'BLOCKED_UNPROVISIONED');
 assert.deepEqual(container.image,{reference:null,imageId:null,repoDigest:null});
-assert.throws(()=>buildScientificContainerInvocation(container),/CONTAINER_RUNTIME_NOT_PROVISIONED/);
+assert.throws(()=>buildScientificContainerInvocation(container),/SCIENTIFIC_RUNTIME_DISABLED_FOR_BETA/);
 assert.equal(dispatches,0);assert.equal(writes,0);
 console.log('PR45_SCIENTIFIC_IDENTITY_REJECTION_AND_UNPROVISIONED_CONTAINER=PASS');
 console.log('NUMERICAL_RUNTIME_ACCEPTANCE=NOT_ESTABLISHED_BY_THIS_SUPPLEMENTAL_TEST');

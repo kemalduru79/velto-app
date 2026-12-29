@@ -33,6 +33,8 @@ const tests = [
   "scripts/stage-0-19e4-creator-script-build-persistence-test.mjs",
   "scripts/stage-0-19f-d4-primary-selection-duplicate-alignment-test.mjs",
   "scripts/stage-0-19f-f2-semantic-progression-binding-test.mjs",
+  "scripts/m31-body-narration-critique-test.mjs",
+  "scripts/stage-0-19-live-repair-provider-request-test.mjs",
   "scripts/stage-0-6-smart-asset-reuse-smoke-test.mjs",
   "scripts/stage-0-7a-media-ownership-metering-test.mjs",
   "scripts/stage-0-7a-2-final-movie-migration-test.mjs",
@@ -120,6 +122,7 @@ const tests = [
   "scripts/stage-5e1b-pilot-readiness-test.mjs",
   "scripts/stage-5e1f-agentic-scientific-review-test.mjs",
   "scripts/stage-5e1g-a-metadata-importer-test.mjs",
+  "scripts/scientific-runtime-v2-test.mjs",
   "scripts/creator-pr45-scientific-runtime-integrity-test.mjs",
   "scripts/stage-0-20g-controlled-long-form-acceptance-test.mjs",
 ];
@@ -137,9 +140,12 @@ for (const test of tests) {
         test === "scripts/stage-5e1b-pilot-readiness-test.mjs" ||
         test === "scripts/stage-5e1f-agentic-scientific-review-test.mjs" ||
         test === "scripts/stage-5e1g-a-metadata-importer-test.mjs" ||
+        test === "scripts/scientific-runtime-v2-test.mjs" ||
         test === "scripts/creator-pr45-scientific-runtime-integrity-test.mjs"
       ? ["--experimental-strip-types"]
       : test === "scripts/stage-0-20g-controlled-long-form-acceptance-test.mjs" ||
+          test === "scripts/m31-body-narration-critique-test.mjs" ||
+          test === "scripts/stage-0-19-live-repair-provider-request-test.mjs" ||
           test === "scripts/creator-issue-42-evidence-lifecycle-test.mjs" ||
           test === "scripts/creator-issue-44-counter-review-test.mjs" ||
         test === "scripts/creator-integrated-workflow-test.mjs" ||

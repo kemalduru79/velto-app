@@ -41,6 +41,7 @@ export type ResearchClaim = {
   propositionKind?: ResearchPropositionKind;
   /** Absent only on persisted graphs created before proposition authority. */
   origin?: ResearchClaimOrigin;
+  materialSupport?: Array<{ text: string; evidenceIds: string[] }>;
 };
 
 export type ResearchEvidenceLocator = {

@@ -163,7 +163,7 @@ console.log(`P0_QUALITY_GATE_CONTRACTS=PASS (${checks} checks; real child/ESLint
 // No external baseline is read, no reviewed source is changed, no provider runs.
 const legacyStart = checks;
 const gateSource = fs.readFileSync("scripts/stage-0-8a-changed-lint.mjs", "utf8");
-const approvedGateSha256 = "4a1b3e92f5f40fe527fcea2b3ef257bb580fc53d50f71edc22d6d40b47bb145a";
+const approvedGateSha256 = "b736933add7c96032b70b5c5bb742dca301309d7855343366d47539639705b7d";
 const gateDigest = (text) => createHash("sha256").update(text).digest("hex");
 const gateApproved = (text) => gateDigest(text) === approvedGateSha256;
 check("reviewed lint security gate bytes unchanged", () => assert(gateApproved(gateSource)));
@@ -299,14 +299,15 @@ if (currentPageHash === "ab431ae05d88ffb2333f2d846036629170ade376ea15789b736c91d
     assert.equal(createHash("sha256").update(earlier).digest("hex"), "ab431ae05d88ffb2333f2d846036629170ade376ea15789b736c91d388f56ce1");
     assert.equal(earlierReport.status, 1); assert.equal(loadGate(earlierReport, earlierFs).accept(currentPage, earlierReport), true);
   });
-} else if (currentPageHash === "c5c2836e9440550e3222a78662ecc2d11279ef09f5bc831c912bbd5f7d212581") {
+} else if (currentPageHash === "c5c2836e9440550e3222a78662ecc2d11279ef09f5bc831c912bbd5f7d212581" ||
+           currentPageHash === "b84c2715ac9413256720c826bbadf68879dd8af76af3afb2d14d9924b3cf92e9") {
   const currentReport = spawnSync(process.execPath, ["--max-old-space-size=1536", "node_modules/eslint/bin/eslint.js", "--format", "json", "--", currentPage],
     { encoding: "utf8", timeout: LINT_TIMEOUT_MS, maxBuffer: 32 * 1024 * 1024, killSignal: "SIGKILL" });
-  check("session interruption exact page and report accepted", () => {
+  check("reviewed later page and exact lint report accepted", () => {
     assert.equal(currentReport.status, 1); assert.equal(loadGate(currentReport).accept(currentPage, currentReport), true);
     assert.equal(loadGate(currentReport).lint(currentPage, [{ start: 1, end: Number.MAX_SAFE_INTEGER }]), true);
   });
-  check("session interruption rejects altered source and diagnostics", () => {
+  check("reviewed later page rejects altered source and diagnostics", () => {
     const changedFs = { ...fs, readFileSync: (name, ...args) => name === currentPage ? Buffer.concat([fs.readFileSync(name, ...args), Buffer.from("\n// unauthorized")]) : fs.readFileSync(name, ...args) };
     const changed = JSON.parse(currentReport.stdout); changed[0].messages[0].message += " altered";
     const fatal = JSON.parse(currentReport.stdout); fatal[0].messages[0].fatal = true; fatal[0].fatalErrorCount = 1;

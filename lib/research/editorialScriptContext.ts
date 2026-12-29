@@ -2,7 +2,7 @@ import {
   createCreatorEditorialContext,
   type CreatorProfile,
 } from "../creator/creatorProfile.ts";
-import type { ResearchClaimEvidenceGraph } from "./claimEvidenceGraph.ts";
+import type { ResearchClaim, ResearchClaimEvidenceGraph } from "./claimEvidenceGraph.ts";
 import type { ResearchSourceAssessment } from "./sourceAssessment.ts";
 import { createResearchTopicReadiness } from "./topicEvidenceReadiness.ts";
 
@@ -22,6 +22,7 @@ export type EditorialScriptContext = {
     text: string;
     propositionKind?: ResearchClaimEvidenceGraph["claims"][number]["propositionKind"];
     origin?: ResearchClaimEvidenceGraph["claims"][number]["origin"];
+    materialSupport?: ResearchClaim["materialSupport"];
     supportingEvidenceIds: string[];
     counterEvidenceIds: string[];
     contextualEvidenceIds: string[];
@@ -116,6 +117,12 @@ export function createEditorialScriptContext(input: {
             origin: { ...claim.origin },
           }
         : {}),
+      ...(claim.materialSupport ? {
+        materialSupport: claim.materialSupport.map(component => ({
+          text: component.text,
+          evidenceIds: [...component.evidenceIds],
+        })),
+      } : {}),
       supportingEvidenceIds: evidenceIdsByStance(input.graph, claim.claimId, "supports"),
       counterEvidenceIds: evidenceIdsByStance(input.graph, claim.claimId, "contradicts"),
       contextualEvidenceIds: evidenceIdsByStance(input.graph, claim.claimId, "contextualizes"),

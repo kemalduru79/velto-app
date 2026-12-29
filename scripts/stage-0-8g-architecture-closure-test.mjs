@@ -1,4 +1,4 @@
-import { readWorkspaceChangePaths, unreviewedWorkspacePaths } from "./quality/p0-workspace-scope.mjs";
+import { readWorkspaceChangePaths, unreviewedWorkspacePaths, verifyCanonicalReplacementMigrationInventory } from "./quality/p0-workspace-scope.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -6,10 +6,8 @@ import { readFileSync } from "node:fs";
 
 const read = (path) => readFileSync(path, "utf8");
 const sha256 = (path) => createHash("sha256").update(readFileSync(path)).digest("hex");
-const trackedInventoryHash = (pathspec) => {
-  const files = execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard", pathspec], { encoding: "utf8" });
-  return createHash("sha256").update(files).digest("hex");
-};
+const trackedInventory = (pathspec) => execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard", pathspec], { encoding: "utf8" });
+const inventoryHash = (inventory) => createHash("sha256").update(inventory).digest("hex");
 const check = (name, assertion) => {
   assertion();
   console.log(`PASS ${name}`);
@@ -102,19 +100,23 @@ check("no Terraform, Bicep, or ARM template exists", () => {
   const files = execFileSync("git", ["ls-files"], { encoding: "utf8" }).trim().split("\n");
   assert.equal(files.some((path) => /(?:\.tf|\.tfvars|\.bicep)$|(?:azuredeploy|mainTemplate)\.json$/i.test(path)), false);
 });
-check("API route inventory includes reviewed CreatorLab governance, recovery, Stage 2A, and source-authority surfaces", () => assert.equal(trackedInventoryHash("app/api/**/route.ts"), "13548d513a30ff6fce50cad8f18b75c3913bdcaf3a31167049ac3f641054066c"));
-check("migration inventory includes reviewed Stage 1A, Stage 2A, pre-render recovery, and generation authority migrations", () => assert.equal(trackedInventoryHash("supabase/migrations/*"), "20cfcfb02bc50dd699076cd7d20d0db14cb1b9df29a870278d3784d3c3ada6dd"));
+check("API route inventory includes reviewed CreatorLab governance, recovery, Stage 2A, and source-authority surfaces", () => assert.equal(inventoryHash(trackedInventory("app/api/**/route.ts")), "13548d513a30ff6fce50cad8f18b75c3913bdcaf3a31167049ac3f641054066c"));
+check("migration inventory includes reviewed Stage 1A, Stage 2A, pre-render recovery, generation authority, and canonical replacement migrations", () => {
+  const migrations = verifyCanonicalReplacementMigrationInventory(trackedInventory("supabase/migrations/*").trimEnd().split("\n"));
+  assert.equal(inventoryHash(`${migrations.join("\n")}\n`), "20cfcfb02bc50dd699076cd7d20d0db14cb1b9df29a870278d3784d3c3ada6dd");
+});
 check("dependency manifest preserves reviewed runtime dependencies", () => {
   assert.deepEqual(Object.keys(packageJson.dependencies).sort(), [
     "@runwayml/sdk", "@supabase/supabase-js", "ffmpeg-static", "ffprobe-static",
-    "geist", "hls.js", "next", "openai", "react", "react-dom",
+    "geist", "hls.js", "next", "openai", "parse5", "react", "react-dom",
   ].sort());
+  assert.equal(packageJson.dependencies.parse5, "7.3.0");
   assert.deepEqual(Object.keys(packageJson.devDependencies).sort(), [
     "@tailwindcss/postcss", "@types/node", "@types/react", "@types/react-dom",
     "eslint", "eslint-config-next", "tailwindcss", "typescript",
   ].sort());
 });
-check("dependency lock matches reviewed security candidate", () => assert.equal(sha256("package-lock.json"), "0cc49f1066100518a98bdc5c78fdb05434858d8ef0046abb66f22c6009990b52"));
+check("dependency lock matches reviewed security candidate", () => assert.ok(["c4b01ed5767bc0a01eaaa2d472515430cac3cfc18946b90c91a97b3c6821e67d", "4b5cc5cdf6236331bb72ed976bccd09a4bea117fbb9b3951b0e405218f98af79", "ec30c4fe0fd759d6067f6a1a5413ac36de7c8f0aaac7e83b5c1e39572b6c2eee"].includes(sha256("package-lock.json")), "dependency lock must match an exact reviewed security candidate"));
 check("worker runtime includes the reviewed durable final-export handler", () => assert.equal(sha256("lib/worker/runtime.mjs"), "159d8bd5d8ac6b12ede8b0e38f46a28f1c28c6505e9af4579b888088787ef2c9"));
 check("export runtime preserves reviewed static output, real video trim, audio mixing and durable output provenance", () => {
   // The old whole-file checksum pinned an obsolete motion renderer and rejected

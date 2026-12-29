@@ -45,7 +45,7 @@ for (const forbidden of ["...source", "...project", "...character", "...scene"])
 }
 assert.doesNotMatch(mapperSource, /return\s+(?:source|project)\s*;/);
 // Reviewed Sprint 19 patched dependency lock; historical ba55a5b provenance is checked separately.
-assert.equal(hash("package-lock.json"), "0cc49f1066100518a98bdc5c78fdb05434858d8ef0046abb66f22c6009990b52");
+assert.equal(hash("package-lock.json"), "c4b01ed5767bc0a01eaaa2d472515430cac3cfc18946b90c91a97b3c6821e67d");
 assert.equal(JSON.parse(read("package.json")).scripts["test:beta-data-p1b-3a"], "node scripts/beta-data-p1b-3a-smoke-test.mjs");
 
 const protectedHashes = {

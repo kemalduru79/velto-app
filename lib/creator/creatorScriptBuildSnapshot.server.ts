@@ -4,6 +4,7 @@ import {
   type CreatorScriptBuildSnapshot,
 } from "./creatorScriptBuild.ts";
 import { parseCreatorProfile } from "./creatorProfile.ts";
+import { CREATOR_SCRIPT_NARRATION_CRITIQUE_VERSION } from "./creatorScript.ts";
 import { resolveCreatorMarketEvidenceSubject } from "./marketEvidenceSubject.ts";
 import { createCreatorResearchIntentFromBrief } from "../research/creatorResearchIntent.ts";
 import {
@@ -22,6 +23,7 @@ export const CREATOR_SCRIPT_BUILD_CONTRACT_VERSIONS = Object.freeze({
   editorialEvidenceSpanCatalog: "0.19B",
   claimAuthorityResolver: "0.19C",
   creatorScriptAcceptance: "0.19D",
+  creatorScriptNarrationCritique: CREATOR_SCRIPT_NARRATION_CRITIQUE_VERSION,
   creatorScriptBuild: "0.19E1",
   creatorScriptResearchEditorialCoordinator: "0.19E2A-A3",
   creatorScriptBuildAuthorityCoordinator: "0.19E2B",

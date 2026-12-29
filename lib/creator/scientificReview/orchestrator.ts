@@ -1,5 +1,6 @@
 /** Offline-only deterministic orchestrator; NO API transport, NO live-dispatch code. */
 import path from "node:path";
+import { assertScientificRuntimeExecutionAllowed } from "./betaExecutionBoundary.ts";
 import {
   REVIEW_ROLES, SCIENTIFIC_REVIEW_VERSION, scientificReviewFail, validateJudgment,
 } from "./contracts.ts";
@@ -49,6 +50,7 @@ export async function runOfflineScientificReview(args: Readonly<{
   costPolicy: CostPolicy;
   runDirectory: string;
 }>): Promise<ReviewReport> {
+  assertScientificRuntimeExecutionAllowed();
   if (args.reviewer?.kind !== "offline_mock" || typeof args.reviewer.review !== "function") {
     scientificReviewFail("LIVE_OR_UNKNOWN_REVIEWER_FORBIDDEN");
   }

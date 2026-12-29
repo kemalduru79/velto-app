@@ -9,6 +9,7 @@ import {
   creatorScriptBuildV2Enabled,
 } from "@/lib/creator/creatorScriptBuildApi.server";
 import { createCreatorScriptBuildProviderExecutors } from "@/lib/creator/creatorScriptBuildProviders.server";
+import { loadCreatorScriptBuildBudgets } from "@/lib/creator/creatorScriptBuildBudgetRepository.server";
 import { createCreatorScriptBuildRuntime } from "@/lib/creator/creatorScriptBuildRuntime.server";
 import { createCreatorScriptBuildSnapshotFromProject } from "@/lib/creator/creatorScriptBuildSnapshot.server";
 import { getPersistenceServices } from "@/lib/persistence";
@@ -39,21 +40,15 @@ const controller = createCreatorScriptBuildApiController({
   },
   createRuntime: async ({ ownerId, projectId, buildId }) => {
     const services = getPersistenceServices();
-    let authoritativeProjectId = projectId || "";
-    if (!authoritativeProjectId && buildId) {
-      const build = await services.creatorScriptBuildRepository.getForOwner(
-        buildId,
-        ownerId,
-      );
-      authoritativeProjectId = build?.projectId || "";
-    }
+    const build = buildId && process.env.VELTO_CREATOR_SCRIPT_ECONOMIC_ACTIVATION === "true"
+      ? await services.creatorScriptBuildRepository.getForOwner(buildId, ownerId)
+      : null;
+    const authoritativeProjectId = build?.projectId || projectId || "";
+    const budgets = build ? await loadCreatorScriptBuildBudgets({ ownerId, projectId: build.projectId, buildId: build.buildId }) : {};
     return createCreatorScriptBuildRuntime({
       buildRepository: services.creatorScriptBuildRepository,
       projectRepository: services.projectRepository,
-      providers: createCreatorScriptBuildProviderExecutors({
-        ownerId,
-        projectId: authoritativeProjectId,
-      }),
+      providers: createCreatorScriptBuildProviderExecutors({ ownerId, projectId: authoritativeProjectId, ...budgets }),
     });
   },
 });

@@ -6,25 +6,30 @@ const provider = fs.readFileSync(
   "utf8",
 );
 
+const budget = fs.readFileSync(
+  new URL("../lib/creator/creatorScriptBuildOpenAIBudget.ts", import.meta.url),
+  "utf8",
+);
+
 assert.match(
-  provider,
-  /const MODEL = \(\) => process\.env\.OPENAI_MODEL \|\| "gpt-4\.1-mini"/u,
+  budget,
+  /resolveModel\(input\.model \|\| budget\.editorialModel \|\| process\.env\.OPENAI_MODEL \|\| "gpt-4\.1-mini"\)/u,
 );
 assert.match(
   provider,
   /const SCRIPT_MODEL = \(\) =>\s*process\.env\.OPENAI_SCRIPT_MODEL \|\| "gpt-6\.1-sol"/u,
 );
 assert.match(
-  provider,
-  /const model = input\.model \|\| MODEL\(\)/u,
+  budget,
+  /"gpt-4\.1-mini-2025-04-14"/u,
 );
 assert.match(
-  provider,
-  /input\.temperature === undefined \? \{\} : \{ temperature: input\.temperature \}/u,
+  budget,
+  /!profile.reasoning && input.temperature !== undefined \? \{ temperature: input.temperature \}/u,
 );
 assert.match(
-  provider,
-  /reasoning: \{ effort: input\.reasoningEffort \}/u,
+  budget,
+  /model === "gpt-6-luna" \? "low" : input.reasoningEffort/u,
 );
 
 const generation = provider.slice(

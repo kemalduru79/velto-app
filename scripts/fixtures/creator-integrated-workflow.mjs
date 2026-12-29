@@ -250,14 +250,15 @@ export async function createIntegratedFixture({research=syntheticResearch(),scri
  const {createCreatorScriptBuildSnapshotFromProject}=await import('../../lib/creator/creatorScriptBuildSnapshot.server.ts');
  const snapshot=(await createCreatorScriptBuildSnapshotFromProject({ownerId,projectId,expectedProjectUpdatedAt:revision,projectRepository})).snapshot;
  const build={buildId:'20000000-0000-4000-8000-000000000001',ownerId,projectId,idempotencyKey:createCreatorScriptBuildIdempotencyKey({ownerId,snapshot}),state:'REQUESTED',snapshot,checkpoints:{},failure:null,resultAuthority:null,createdAt:revision,updatedAt:revision};
- const repository=new MemoryRepository(build);const calls={research:0,editorial:0,generation:0,repair:0};
+ const repository=new MemoryRepository(build);const calls={research:0,editorial:0,generation:0,repair:0,semantic:0};
  const noProvider=async()=>{throw Error('UNEXPECTED_PROVIDER_CALL');};
  const providers={
   executeResearch:async()=>{calls.research++;return {version:'0.19E2A-research-result-v1',sources:research.sources,lanes:[{laneId:'baseline',purpose:'baseline',required:true,status:'ready',sourceIds:research.sources.map(s=>s.sourceId)}]};},
   executeEditorialProposal:async input=>{calls.editorial++;return {proposal:{items:research.claims.map(c=>({claim:{text:c.text,claimType:c.claimType,propositionKind:c.propositionKind,origin:c.origin},evidenceSelections:research.links.filter(l=>l.claimId===c.claimId).map(l=>{const e=research.evidence.find(e=>e.evidenceId===l.evidenceId);const span=input.candidateSpans.find(s=>s.sourceId===e.sourceId && s.text.includes(e.excerpt));assert(span,'retained source passage must survive real span catalogue');return {sourceId:span.sourceId,spanId:span.spanId,stance:l.stance,contextNote:e.contextNote};})}))}};},
   executePrimaryAcquisition:noProvider,executePrimaryCoverageSelection:noProvider,
   executeScriptGeneration:async input=>{calls.generation++;return scriptProvider?scriptProvider(input):{version:'0.19E3A-script-generation-proposal-v1',sections:input.sectionPlan.map((s,i)=>({heading:`Synthetic geopolitical chapter ${i+1}`,text:'Explicitly fictional test draft.',claimIds:[input.permittedClaimIds[0]]}))};},
-  executeScriptRepair:async()=>{calls.repair++;throw Error('UNEXPECTED_REPAIR_PROVIDER_CALL');}
+  executeScriptRepair:async()=>{calls.repair++;throw Error('UNEXPECTED_REPAIR_PROVIDER_CALL');},
+  executeFinalSemanticReview:async value=>{calls.semantic++;return (async (value) => ({ units: value.units.map(({ id }) => ({ id, verdict: "non_factual", proof: [], issue: null, reason: "Synthetic fixture only; journal lifecycle test, not semantic approval." })) }))(value);}
  };
  const runtime=createCreatorScriptBuildRuntime({buildRepository:repository,projectRepository,providers,now:()=>now});
  const api=createCreatorScriptBuildApiController({authenticate:async request=>{if(request.headers.get('authorization')!=='Bearer synthetic')throw Error('AUTH_REQUIRED');return {ownerId};},featureEnabled:()=>true,createSnapshot:async input=>(await createCreatorScriptBuildSnapshotFromProject({...input,projectRepository})).snapshot,createRuntime:async()=>runtime});

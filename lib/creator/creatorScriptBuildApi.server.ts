@@ -218,6 +218,30 @@ export function createCreatorScriptBuildApiController(
         });
         return terminalStatus(projection);
       }
+      if (body.action === "install") {
+        const buildId = text(body.buildId, 160);
+        const projectId = text(body.projectId, 120);
+        if (
+          !buildId || !projectId || body.confirmed !== true ||
+          typeof body.draftFingerprint !== "string" ||
+          !/^[a-f0-9]{64}$/.test(body.draftFingerprint)
+        ) {
+          return response(400, {
+            success: false,
+            code: "CREATOR_SCRIPT_BUILD_INSTALL_INPUT_INVALID",
+          });
+        }
+        const runtime = await dependencies.createRuntime({
+          ownerId: guarded.principal.ownerId,
+          buildId,
+        });
+        return terminalStatus(await runtime.install({
+          ownerId: guarded.principal.ownerId,
+          buildId,
+          projectId,
+          draftFingerprint: body.draftFingerprint,
+        }));
+      }
       if (body.action === "advance") {
         const buildId = text(body.buildId, 160);
         if (!buildId) {

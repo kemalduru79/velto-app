@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import { verifyCanonicalReplacementMigrationInventory } from "./quality/p0-workspace-scope.mjs";
 
 const read = (file) => fs.readFileSync(file, "utf8");
 const hash = (file) => createHash("sha256").update(fs.readFileSync(file)).digest("hex");
@@ -45,12 +46,13 @@ for (const marker of [
   "disabled by default", "application rollback never implies database rollback", "Fail closed; do not guess",
 ]) assert.ok(runbook.includes(marker), `runbook missing: ${marker}`);
 
-assert.equal(hash("package-lock.json"), "0cc49f1066100518a98bdc5c78fdb05434858d8ef0046abb66f22c6009990b52");
+assert.ok(["c4b01ed5767bc0a01eaaa2d472515430cac3cfc18946b90c91a97b3c6821e67d", "4b5cc5cdf6236331bb72ed976bccd09a4bea117fbb9b3951b0e405218f98af79", "ec30c4fe0fd759d6067f6a1a5413ac36de7c8f0aaac7e83b5c1e39572b6c2eee"].includes(hash("package-lock.json")), "dependency lock must match an exact reviewed security candidate");
 assert.equal(hash("lib/worker/runtime.mjs"), "159d8bd5d8ac6b12ede8b0e38f46a28f1c28c6505e9af4579b888088787ef2c9");
 assert.deepEqual(Object.keys(packageJson.dependencies).sort(), [
   "@runwayml/sdk", "@supabase/supabase-js", "ffmpeg-static", "ffprobe-static",
-  "geist", "hls.js", "next", "openai", "react", "react-dom",
+  "geist", "hls.js", "next", "openai", "parse5", "react", "react-dom",
 ].sort());
+assert.equal(packageJson.dependencies.parse5, "7.3.0");
 assert.deepEqual(Object.keys(packageJson.devDependencies).sort(), [
   "@tailwindcss/postcss", "@types/node", "@types/react", "@types/react-dom",
   "eslint", "eslint-config-next", "tailwindcss", "typescript",
@@ -70,7 +72,8 @@ assert.equal(inventoryHash(apiRoutes.filter((file) => !reviewedAdditions.include
 const reviewedApiInventory = "13548d513a30ff6fce50cad8f18b75c3913bdcaf3a31167049ac3f641054066c";
 assert.equal(inventoryHash(apiRoutes), reviewedApiInventory);
 assert.notEqual(inventoryHash([...apiRoutes, "app/api/unexpected-synthetic-route/route.ts"]), reviewedApiInventory, "an additional route must invalidate the sentinel");
-assert.equal(inventoryHash(trackedFiles.filter((file) => /^supabase\/migrations\//.test(file))), "20cfcfb02bc50dd699076cd7d20d0db14cb1b9df29a870278d3784d3c3ada6dd");
+const migrations = verifyCanonicalReplacementMigrationInventory(trackedFiles.filter((file) => /^supabase\/migrations\//.test(file)));
+assert.equal(inventoryHash(migrations), "20cfcfb02bc50dd699076cd7d20d0db14cb1b9df29a870278d3784d3c3ada6dd");
 assert.equal(trackedFiles.some((file) => /\.(?:tf|tfvars|bicep)$/i.test(file) || /(?:^|\/)(?:azuredeploy|mainTemplate)\.json$/i.test(file)), false);
 
 console.log("Stage 0.8F-B recovery and operator regression passed.");

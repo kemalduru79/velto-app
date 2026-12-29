@@ -222,7 +222,7 @@ assert.equal(
 const currentPackageLock = fs.readFileSync("package-lock.json");
 assert.equal(
   createHash("sha256").update(currentPackageLock).digest("hex"),
-  "0cc49f1066100518a98bdc5c78fdb05434858d8ef0046abb66f22c6009990b52",
+  "c4b01ed5767bc0a01eaaa2d472515430cac3cfc18946b90c91a97b3c6821e67d",
   "dependency security candidate lockfile differs from the reviewed exact bytes",
 );
 

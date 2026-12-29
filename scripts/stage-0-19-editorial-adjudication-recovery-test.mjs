@@ -7,22 +7,33 @@ import { createRequire } from "node:module";
 import * as contract from "../lib/creator/creatorScriptBuildProviderContract.ts";
 import * as creatorScript from "../lib/creator/creatorScript.ts";
 import * as graph from "../lib/research/claimEvidenceGraph.ts";
+import * as sourceAssessment from "../lib/research/sourceAssessment.ts";
+import { canonicalResearchUrl } from "../lib/research/orchestratedResearch.ts";
+import * as editorialGrounding from "../lib/creator/creatorScriptBuildEditorialGrounding.ts";
+import * as editorialProposal from "../lib/research/editorialProposalV2.ts";
 import { reconcileClaimPropositionAuthorities } from "../lib/research/claimPropositionAuthority.ts";
 import { createCreatorScriptBuildEditorialRecoveryContext } from "../lib/creator/creatorScriptBuildEditorialAdjudicationRecovery.ts";
 import { runCreatorScriptBuildResearchEditorialCoordinator as run, CreatorScriptBuildCoordinatorBlockedError, CreatorScriptBuildStageExecutionError } from "../lib/creator/creatorScriptBuildResearchEditorialCoordinator.ts";
 import { createCreatorScriptBuildOperationId, canonicalCreatorScriptBuildJson } from "../lib/creator/creatorScriptBuild.ts";
-import { ownerId, buildId, projectId, revision, clone, createSnapshot, buildRecord, MemoryRepository, authorityFixture } from "./test-support/creator-script-repair-replay.mjs";
+import { ownerId, buildId, projectId, revision, clone, createSnapshot, buildRecord, MemoryRepository, authorityFixture, seedPendingEditorialParent } from "./test-support/creator-script-repair-replay.mjs";
+
+import * as responsesBudget from "../lib/creator/creatorScriptBuildOpenAIBudget.ts";
+import { budgetFixture, responseFixture, MINI, TEST_OUTPUT_TOKENS } from "./test-support/creator-script-responses-budget.mjs";
 
 const require = createRequire(import.meta.url);
 const exports = {};
 vm.runInNewContext(ts.transpileModule(fs.readFileSync("lib/creator/creatorScriptBuildProviders.server.ts", "utf8"), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-}).outputText, { exports, process: {env:{}}, require: name => {
+}).outputText, { exports, URL, process: {env:{}}, require: name => {
   if (name === "./creatorScript.ts") return creatorScript;
   if (name === "node:crypto") return require(name);
   if (name === "./creatorScriptBuildProviderContract.ts") return contract;
   if (name === "./creatorScriptBuildResearchEditorialCoordinator.ts") return {CreatorScriptBuildStageExecutionError};
   if (name === "../research/claimEvidenceGraph.ts") return graph;
+  if (name === "../research/sourceAssessment.ts") return sourceAssessment;
+  if (name === "../research/orchestratedResearch.ts") return { canonicalResearchUrl };
+  if (name === "./creatorScriptBuildEditorialGrounding.ts") return editorialGrounding;
+  if (name === "../research/editorialProposalV2.ts") return editorialProposal;
   return {};
 }});
 const emptyOrigin = {attributedEntity:null,referencedWork:null};
@@ -141,7 +152,7 @@ test("historical failed contracts cannot be reinterpreted or revived",async()=>{
 test("unsafe primary downgrade never receives abstention recovery",async()=>{
   const h=setup();const initial={...claim,claimType:"RESEARCH_FINDING",propositionKind:"original_research_result",origin:{attributedEntity:null,referencedWork:"Research work"},claimId:"proposal-item-1"};
   const items=[{claim:initial,evidenceSelections:[]}];let calls=0;
-  const recovery=createCreatorScriptBuildEditorialRecoveryContext({repository:h.repository,build:h.repository.build,parentOperationId:"test-parent",assertAuthority:async()=>{}}).context;
+  const recovery=createCreatorScriptBuildEditorialRecoveryContext({repository:h.repository,build:h.repository.build,parentOperationId: seedPendingEditorialParent(h.repository, "test-parent"),assertAuthority:async()=>{}}).context;
   await assert.rejects(contract.recoverCreatorScriptBuildEditorialAdjudication({proposal:{items},items,initialClaims:[initial],authority:{claims:[initial]},recovery,
     adjudicate:async()=>{calls++;return adjudication("world_state");}}),e=>e.code === "CREATOR_SCRIPT_BUILD_CLAIM_ORIGIN_ADJUDICATION_INVALID");
   assert.equal(calls,1);assert.equal(children(h.repository).length,1);
@@ -171,7 +182,7 @@ test("retry identities bind build, item, ordinal, authority, and rejection reaso
   const step={kind:"adjudication",ordinal:2,authority:{claims:[{...claim,claimId:"proposal-item-1"}],sources:[{sourceId:"source-1"}],candidateSpans:[{spanId:"span-1",text:"Evidence"}]},priorRejection:{rejectionReason:"ambiguous"}};
   const id=async(options={})=>{
     const h=setup();if(options.buildId)h.repository.build.buildId=options.buildId;
-    const context=createCreatorScriptBuildEditorialRecoveryContext({repository:h.repository,build:h.repository.build,parentOperationId:"parent",assertAuthority:async()=>{}}).context;
+    const context=createCreatorScriptBuildEditorialRecoveryContext({repository:h.repository,build:h.repository.build,parentOperationId: seedPendingEditorialParent(h.repository, "parent"),assertAuthority:async()=>{}}).context;
     await context.runStep(options.step || clone(step),async operationId=>({operationId}));
     return children(h.repository)[0].operationId;
   };
@@ -203,10 +214,12 @@ for(const unknown of [false,true]) test(`actual responses.create editorial reque
   class FakeOpenAI {responses={create:async(request,options)=>{
     requests.push({request:clone(request),options:clone(options)});
     assert.equal(options.maxRetries,0);
+    assert.equal(request.max_output_tokens,TEST_OUTPUT_TOKENS);
+    assert.equal(request.truncation,"disabled");
     const user=JSON.parse(request.input[1].content);
-    if(request.text.format.name === "creator_script_build_editorial_proposal")return {output_text:JSON.stringify({items:[{claim,evidenceSelections:[{sourceId:"source",spanId:"span",stance:"supports",contextNote:null}]}]})};
+    if(request.text.format.name === "creator_script_build_editorial_proposal")return responseFixture(request,{items:[{claim,evidenceSelections:[{sourceId:"source",spanId:"span",stance:"supports",contextNote:null}]}]});
     if(unknown)throw new Error("synthetic unknown outcome");
-    return {output_text:JSON.stringify(adjudication(user.adjudicationOrdinal===2?"world_state":"ambiguous"))};
+    return responseFixture(request,adjudication(user.adjudicationOrdinal===2?"world_state":"ambiguous"));
   }};}
   const provider={};
   vm.runInNewContext(ts.transpileModule(fs.readFileSync("lib/creator/creatorScriptBuildProviders.server.ts","utf8"),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{
@@ -217,17 +230,24 @@ for(const unknown of [false,true]) test(`actual responses.create editorial reque
       if(name === "./creatorScriptBuildProviderContract.ts")return contract;
       if(name === "./creatorScriptBuildResearchEditorialCoordinator.ts")return {CreatorScriptBuildStageExecutionError};
       if(name === "../research/claimEvidenceGraph.ts")return graph;
-      if(name === "../economics/index.ts")return {recordOpenAITextEconomics:async()=>{}};
+      if(name === "../research/editorialProposalV2.ts")return editorialProposal;
+      if(name === "./creatorScriptBuildOpenAIBudget.ts")return responsesBudget;
       return {};
     },
   });
-  const h=setup();const recovery=createCreatorScriptBuildEditorialRecoveryContext({repository:h.repository,build:h.repository.build,parentOperationId:"parent",assertAuthority:async()=>{}}).context;
+  const h=setup();const recovery=createCreatorScriptBuildEditorialRecoveryContext({repository:h.repository,build:h.repository.build,parentOperationId: seedPendingEditorialParent(h.repository, "parent"),assertAuthority:async()=>{}}).context;
   const value={version:"0.19E2A-editorial-request-v1",topic:"memory",creatorProfile:{},sources:[{sourceId:"source"}],sourceResearchPurposes:{},candidateSpans:[{sourceId:"source",spanId:"span",text:"Memory contributes to identity.",evidenceSpecificity:"concrete_observation"}]};
-  const execute=()=>provider.executeCreatorScriptBuildEditorialProposalProvider({ownerId,projectId,value,recovery});
+  const {budget,ledger}=budgetFixture({ownerId,projectId,buildId,limits:Object.fromEntries([
+    "creator_script_build_editorial_proposal","creator_script_build_claim_origin_adjudication",
+  ].map(op=>[op,{model:MINI,maxInputTokens:500_000,maxOutputTokens:TEST_OUTPUT_TOKENS}]))});
+  const executors=provider.createCreatorScriptBuildProviderExecutors({ownerId,projectId,responsesBudget:budget});
+  const execute=()=>executors.executeEditorialProposal(value,recovery);
   if(unknown){await assert.rejects(execute(),e=>e.code === "CREATOR_SCRIPT_BUILD_OPERATION_RECONCILIATION_REQUIRED");assert.equal(requests.length,2);
     await assert.rejects(execute(),e=>e.code === "CREATOR_SCRIPT_BUILD_OPERATION_RECONCILIATION_REQUIRED");assert.equal(requests.length,2);
   }else{assert.equal((await execute()).proposal.items[0].claim.propositionKind,"world_state");assert.equal(requests.length,3);
     await execute();assert.equal(requests.length,3);}
+  assert.equal(ledger.size,requests.length);
+  assert.equal([...ledger.values()].filter(entry=>entry.settlement.state==="unresolved").length,unknown?1:0);
 });
 
 test("full claim comparison survives bounded failure diagnostics without truncation",async()=>{
@@ -300,4 +320,191 @@ test("resume research entity correction reuses settled proposal and rejected fir
   assert.equal((await restored.result()).build.state,"EDITORIAL_COMPILED");
   assert.equal(restored.requests.length,1);
   assert.equal(children(restored.repository).length,2);
+});
+
+const requiredDocument = {
+  ...authorityFixture().graph.sources[0],
+  url: "https://studies.example.org/outcomes/2018",
+  title: "Long-Term Outcomes 2018",
+  author: "Research Institute",
+  publisher: "studies.example.org",
+  sourceMetadata: { provenanceVerified: true, provenanceKind: "government_publication" },
+};
+const institutionalClaim = {
+  text: "The 2018 assessment projects avoiding 0.2–0.4°C of warming in 2100 under full compliance.",
+  claimType: "RESEARCH_FINDING",
+  propositionKind: "document_assertion",
+  origin: { attributedEntity: requiredDocument.author, referencedWork: requiredDocument.url },
+};
+
+function requiredDocumentProposal({ source = requiredDocument, proposed = institutionalClaim, respond, citation = true }) {
+  const h = setup();
+  const recovery = createCreatorScriptBuildEditorialRecoveryContext({
+    repository: h.repository, build: h.repository.build, parentOperationId: seedPendingEditorialParent(h.repository, "required-document"),
+    assertAuthority: async () => {},
+  }).context;
+  const span = {
+    spanId: "required-document-span", sourceId: source.sourceId,
+    text: institutionalClaim.text,
+    evidenceSpecificity: "concrete_observation",
+  };
+  const candidateSpans = [span];
+  if (citation) candidateSpans.push({
+    ...span, spanId: "bibliographic-credit-span", text: `${requiredDocument.author}, ${requiredDocument.title}, 2018.`,
+  });
+  const selections = [{ sourceId: source.sourceId, spanId: span.spanId, stance: "supports", contextNote: null }];
+  const requests = [];
+  const result = () => exports.executeCreatorScriptBuildEditorialProposalProvider({
+    ownerId, projectId, recovery,
+    value: {
+      version: "0.19E2A-editorial-request-v1", topic: "Long-term outcomes", creatorProfile: {},
+      sources: [source], sourceResearchPurposes: {}, candidateSpans,
+      researchIntent: { requiredSourceUrls: [source.url] },
+    },
+    runJson: async request => {
+      requests.push(clone(request));
+      return request.schemaName === "creator_script_build_editorial_proposal" ?
+        { items: [{ claim: clone(proposed), evidenceSelections: selections }] } : respond(request);
+    },
+  });
+  return { requests, result, selections };
+}
+
+test("required document preserves verified institutional credit, exact work, claim text and evidence", async () => {
+  const h = requiredDocumentProposal({ respond: () => adjudication("document_assertion", institutionalClaim.origin) });
+  const { proposal } = await h.result();
+  assert.deepEqual(clone(proposal.items[0]), { claim: institutionalClaim, evidenceSelections: h.selections });
+  assert.match(h.requests[0].system, /exact canonical document URL/u);
+  assert.match(h.requests[1].system, /preserve its supported institutional credit exactly/u);
+});
+
+test("required document permits explicitly absent optional credit with unchanged work and claim", async () => {
+  const origin = { ...institutionalClaim.origin, attributedEntity: null };
+  const proposed = { ...institutionalClaim, origin };
+  const h = requiredDocumentProposal({
+    source: { ...requiredDocument, author: null, sourceMetadata: {} }, citation: false, proposed,
+    respond: () => adjudication("document_assertion", origin),
+  });
+  const { proposal } = await h.result();
+  assert.deepEqual(clone(proposal.items[0]), { claim: proposed, evidenceSelections: h.selections });
+});
+
+for (const [name, response] of [
+  ["dropped required credit", adjudication("document_assertion", { ...institutionalClaim.origin, attributedEntity: null })],
+  ["omitted origin key", adjudication("document_assertion", { referencedWork: requiredDocument.url })],
+  ["substituted institution", adjudication("document_assertion", { ...institutionalClaim.origin, attributedEntity: "Other Institution" })],
+  ["institutional credit reclassified as quoted speech", adjudication("attributed_statement", institutionalClaim.origin)],
+  ["assessment substituted", adjudication("document_assertion", { ...institutionalClaim.origin, referencedWork: "Long-Term Outcomes 2022" })],
+]) test(`required-document adjudication rejects ${name} without retry`, async () => {
+  const h = requiredDocumentProposal({ respond: () => clone(response) });
+  await assert.rejects(h.result(), error => error.code === "CREATOR_SCRIPT_BUILD_CLAIM_ORIGIN_ADJUDICATION_INVALID");
+  assert.equal(h.requests.length, 2);
+});
+
+test("out-of-contract adjudicator text cannot overwrite figures, units, year or conditions", async () => {
+  const h = requiredDocumentProposal({ respond: () => ({ claims: [{
+    ...adjudication("document_assertion", institutionalClaim.origin).claims[0],
+    text: "Avoids 0.8°C by 2050 under any conditions.",
+  }] }) });
+  const { proposal } = await h.result();
+  assert.deepEqual(clone(proposal.items[0]), { claim: institutionalClaim, evidenceSelections: h.selections });
+});
+
+for (const [name, input] of [
+  ["frozen source has no named author", { source: { ...requiredDocument, author: null, sourceMetadata: {} } }],
+  ["same-source bibliographic credit missing", { citation: false }],
+  ["host identified as speaker", {
+    proposed: { ...institutionalClaim, propositionKind: "attributed_statement",
+      origin: { ...institutionalClaim.origin, attributedEntity: requiredDocument.publisher.toUpperCase() } },
+  }],
+]) test(`required document rejects unsupported proposed credit: ${name}`, async () => {
+  const h = requiredDocumentProposal({ ...input, respond: () => assert.fail("unverified proposal must stop before adjudication") });
+  await assert.rejects(h.result(), error => error.code === "CREATOR_SCRIPT_BUILD_REQUIRED_DOCUMENT_ATTRIBUTION_UNVERIFIED");
+  assert.equal(h.requests.length, 1);
+});
+
+test("required document rejects institutional attribution first introduced by an otherwise permitted primary upgrade", async () => {
+  const h = requiredDocumentProposal({
+    source: { ...requiredDocument, author: null, sourceMetadata: {} },
+    proposed: { ...institutionalClaim, claimType: "FACT", propositionKind: "world_state", origin: emptyOrigin },
+    respond: () => adjudication("document_assertion", institutionalClaim.origin),
+  });
+  await assert.rejects(h.result(), error => error.code === "CREATOR_SCRIPT_BUILD_REQUIRED_DOCUMENT_ATTRIBUTION_UNVERIFIED");
+  assert.equal(h.requests.length, 2);
+});
+
+function evidenceBoundProposal(change = () => {}) {
+  const h = setup();
+  const recovery = createCreatorScriptBuildEditorialRecoveryContext({
+    repository: h.repository, build: h.repository.build, parentOperationId: seedPendingEditorialParent(h.repository, "verified-inventory"),
+    assertAuthority: async () => {},
+  }).context;
+  const source = { ...requiredDocument, sourceId: "verified-document" };
+  const discovery = { ...source, sourceId: "discovery", url: "https://example.org/synopsis" };
+  const candidateSpans = [
+    { spanId: "schedule", sourceId: source.sourceId, text: "Group 1 and Group 2 schedules through 2047" },
+    { spanId: "footnote", sourceId: source.sourceId, text: "Listed exceptions change 2020 reductions." },
+    { spanId: "summary", sourceId: discovery.sourceId, text: "An unverified synopsis." },
+  ].map(span => ({ ...span, evidenceSpecificity: "concrete_observation" }));
+  const boundedClaim = {
+    ...institutionalClaim, text: "The document sets different timetables and specifies exceptions.",
+    origin: { attributedEntity: null, referencedWork: source.url },
+  };
+  const response = { items: [{ claim: boundedClaim, supportingEvidence: { spanId: "schedule", contextNote: null },
+    evidenceSelections: [{ spanId: "footnote", contextNote: null, stance: "supports" }] }],
+    unresolvedTopics: [{ topic: "Subsequent enforcement", reason: "No verified enforcement records." }] };
+  change(response);
+  const requests = [];
+  const result = () => exports.executeCreatorScriptBuildEditorialProposalProvider({
+    ownerId, projectId, recovery,
+    value: { version: "0.19E2A-editorial-request-v1", topic: "Reduction schedules", creatorProfile: {},
+      sources: [source, discovery], sourceResearchPurposes: { [source.sourceId]: ["primary_source"], [discovery.sourceId]: ["baseline"] },
+      candidateSpans, verifiedEvidenceInventory: [
+        { spanId: "schedule", requiredSpanIds: ["footnote"] }, { spanId: "footnote", requiredSpanIds: [] },
+      ] },
+    runJson: async request => {
+      requests.push(clone(request));
+      if (request.schemaName === "creator_script_build_editorial_proposal") return response;
+      return adjudication("document_assertion", boundedClaim.origin);
+    },
+  });
+  return { result, requests, source, operations: h.repository.operations };
+}
+
+test("verified editorial proposal uses span-owned sources and holds explicit gaps outside canonical claims", async () => {
+  const fixture = evidenceBoundProposal();
+  const result = await fixture.result();
+  const [provider, review] = fixture.requests;
+  assert.equal(fixture.requests.length, 2);
+  assert.deepEqual(provider.user.sources.map(source => source.sourceId), [fixture.source.sourceId]);
+  assert.deepEqual(provider.user.candidateSpans.map(span => span.spanId), ["schedule", "footnote"]);
+  const [requiresSupport] = provider.schema.properties.items.items.anyOf;
+  assert.deepEqual(requiresSupport.properties.supportingEvidence.properties.spanId.enum, ["schedule", "footnote"]);
+  const selectionSchema = requiresSupport.properties.evidenceSelections.items;
+  assert.deepEqual(selectionSchema.required, ["spanId", "stance", "contextNote"]);
+  assert.deepEqual(selectionSchema.properties.spanId.enum, ["schedule", "footnote"]);
+  assert.deepEqual(review.user.candidateSpans, provider.user.candidateSpans);
+  assert.equal(result.proposal.items.length, 1);
+  assert(result.proposal.items[0].evidenceSelections.every(selection => selection.sourceId === fixture.source.sourceId));
+  const persisted = [...fixture.operations.values()].find(operation => operation.operationType === "creator_editorial_proposal_attempt");
+  assert.equal(persisted.resultReference.outcome.unresolvedTopics[0].topic, "Subsequent enforcement");
+  assert.equal(result.proposal.unresolvedTopics, undefined);
+});
+
+test("verified editorial proposal rejects forged, discovery and incomplete table references before adjudication", async () => {
+  for (const alter of [
+    draft => { draft.items[0].supportingEvidence.spanId = "forged"; },
+    draft => { draft.items[0].supportingEvidence.spanId = "summary"; },
+    draft => { draft.items[0].supportingEvidence.sourceId = "discovery"; },
+    draft => { draft.items[0].evidenceSelections.pop(); },
+    draft => { draft.items[0].evidenceSelections[0].stance = "contextualizes"; },
+    draft => { draft.items[0].supportingEvidence = null; },
+    draft => { draft.items[0].claim.origin.referencedWork = "https://example.org/synopsis"; },
+    draft => { draft.unresolvedTopics[0].reason = " "; },
+    draft => { draft.items = []; },
+  ]) {
+    const fixture = evidenceBoundProposal(alter);
+    await assert.rejects(fixture.result(), /CREATOR_SCRIPT_BUILD_(?:VERIFIED_PROPOSAL_EVIDENCE_INVALID|EDITORIAL_PROPOSAL_INVALID)/u);
+    assert.equal(fixture.requests.length, 1);
+  }
 });

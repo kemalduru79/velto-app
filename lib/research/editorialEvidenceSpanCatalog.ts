@@ -1,10 +1,16 @@
 import { createHash } from "node:crypto";
 import {
+  classifyEditorialGroundingSpanSpecificity,
   createEditorialGroundingPassages,
   type EditorialGroundingCandidateSpan,
 } from "./editorialGroundingRepair.ts";
 import { canonicalResearchUrl } from "./orchestratedResearch.ts";
+import { MAX_REQUIRED_ORIGINAL_SOURCE_BLOCKS } from "./creatorResearchIntent.ts";
 import type { ResearchSource } from "./sourceContract.ts";
+import { pmcArchiveIdentity, pmcArchiveSourceId, readPmcArchivePassage, rehydratePmcArchiveText,
+  htmlCaptureSourceId, rehydrateHtmlSourceCapture, HTML_CAPTURE_V2_FORMAT, type HtmlCaptureReceipt,
+  type PmcTextReceipt } from "./originalSourceRepresentation.ts";
+import { readOriginalSourceHtmlBlocks } from "./originalSourceEvidence.ts";
 
 export const EDITORIAL_EVIDENCE_SPAN_CATALOG_VERSION = "0.19B" as const;
 export const EDITORIAL_EVIDENCE_SPAN_IDENTITY_VERSION =
@@ -114,9 +120,97 @@ function createSpanIdentity(input: {
  * Builds a serializable, order-independent catalog for a frozen research
  * snapshot. Source metrics and presentation metadata never affect identity.
  */
+export type RequiredOriginalSourceReceipt = {
+  sourceId: string;
+  url: string;
+  documentSha256: string;
+  representation?: PmcTextReceipt;
+  htmlCapture?: HtmlCaptureReceipt;
+  blocks: Array<{ start: number; end: number; rawStart: number; rawEnd: number; sha256: string }>;
+};
+
+export function normalizeRequiredOriginalSourceReceipts(
+  value: unknown,
+  sources: readonly ResearchSource[],
+): RequiredOriginalSourceReceipt[] {
+  if (value === undefined) return [];
+  const invalid = () => new Error("REQUIRED_ORIGINAL_SOURCE_RECEIPT_INVALID");
+  const validHash = (hash: unknown): hash is string => typeof hash === "string" && /^[a-f\d]{64}$/u.test(hash);
+  const boundedOffset = (offset: unknown): offset is number => typeof offset === "number" && Number.isSafeInteger(offset) && offset >= 0 && offset <= 1024 * 1024;
+  if (!Array.isArray(value) || !value.length || value.length > 4) throw invalid();
+  const sourceById = new Map(sources.map(source => [source.sourceId, source]));
+  const urls = new Set<string>();
+  let blockCount = 0;
+  return value.map((receipt: Partial<RequiredOriginalSourceReceipt> | null) => {
+    if (!receipt || typeof receipt.sourceId !== "string" || typeof receipt.url !== "string" ||
+        !validHash(receipt.documentSha256) || !Array.isArray(receipt.blocks) ||
+        !receipt.blocks.length || receipt.blocks.length > 8) throw invalid();
+    const { sourceId, url, documentSha256, representation, htmlCapture } = receipt;
+    if (Boolean(pmcArchiveIdentity(url)) !== (representation !== undefined)) throw invalid();
+    if (representation !== undefined && htmlCapture !== undefined) throw invalid();
+    let archive;
+    let htmlBlocks: ReturnType<typeof readOriginalSourceHtmlBlocks> | undefined;
+    try {
+      if (htmlCapture !== undefined) {
+        const document = rehydrateHtmlSourceCapture(url, documentSha256, htmlCapture);
+        htmlBlocks = readOriginalSourceHtmlBlocks(document);
+      }
+      archive = representation === undefined ? undefined : rehydratePmcArchiveText(url, documentSha256, representation);
+    } catch {
+      throw invalid();
+    }
+    const source = sourceById.get(sourceId);
+    const summary = source?.summary;
+    const expectedSourceId = htmlCapture ? htmlCaptureSourceId(url, htmlCapture.captureSha256, htmlCapture.format)
+      : archive ? pmcArchiveSourceId(url, documentSha256) : `web:${url}`;
+    if (!summary || canonicalResearchUrl(source.url) !== canonicalResearchUrl(url) ||
+        sourceId !== expectedSourceId || urls.has(url)) throw invalid();
+    urls.add(url);
+    blockCount += receipt.blocks.length;
+    if (blockCount > MAX_REQUIRED_ORIGINAL_SOURCE_BLOCKS) throw invalid();
+    let end = 0;
+    let rawEnd = 0;
+    const blockHashes = new Set<string>();
+    const blocks = receipt.blocks.map(block => {
+      if (!block || !boundedOffset(block.start) || !boundedOffset(block.end) || !boundedOffset(block.rawStart) ||
+          !boundedOffset(block.rawEnd) || block.rawStart < rawEnd || block.rawEnd <= block.rawStart ||
+          block.start !== (end ? end + 1 : 0) || block.end > summary.length ||
+          block.end - block.start < 24 || block.end - block.start > 2_000 ||
+          (end > 0 && summary[end] !== " ") ||
+          !validHash(block.sha256) || blockHashes.has(block.sha256) || digest(summary.slice(block.start, block.end)) !== block.sha256) throw invalid();
+      if (archive) {
+        try {
+          if (readPmcArchivePassage(archive, block.rawStart, block.rawEnd) !== summary.slice(block.start, block.end)) throw invalid();
+        } catch {
+          throw invalid();
+        }
+      }
+      if (htmlBlocks && !htmlBlocks.some(({ text, locator }) => locator.start === block.rawStart &&
+          locator.end === block.rawEnd && text === summary.slice(block.start, block.end))) throw invalid();
+      blockHashes.add(block.sha256);
+      end = block.end;
+      rawEnd = block.rawEnd;
+      return { start: block.start, end, rawStart: block.rawStart, rawEnd, sha256: block.sha256 };
+    });
+    if (end !== summary.length) throw invalid();
+    return { sourceId, url, documentSha256, blocks, ...(representation ? { representation: { format: representation.format,
+      encoding: representation.encoding, decodedSha256: representation.decodedSha256, doi: representation.doi,
+      downloadedBase64: representation.downloadedBase64 } } : {}),
+      ...(htmlCapture ? { htmlCapture: htmlCapture.format === HTML_CAPTURE_V2_FORMAT ? {
+        format: htmlCapture.format, url: htmlCapture.url, acquiredAt: htmlCapture.acquiredAt,
+        contentType: htmlCapture.contentType, documentSha256, byteLength: htmlCapture.byteLength,
+        encoding: htmlCapture.encoding, compressedSha256: htmlCapture.compressedSha256, compressedBase64: htmlCapture.compressedBase64,
+        captureSha256: htmlCapture.captureSha256 } : { format: htmlCapture.format, url: htmlCapture.url, acquiredAt: htmlCapture.acquiredAt,
+        contentType: htmlCapture.contentType, documentSha256, downloadedBase64: htmlCapture.downloadedBase64,
+        captureSha256: htmlCapture.captureSha256 } } : {}) };
+  }).toSorted((a, b) => a.sourceId.localeCompare(b.sourceId));
+}
+
 export function createEditorialEvidenceSpanCatalog(
   sources: readonly ResearchSource[],
+  requiredSources: readonly RequiredOriginalSourceReceipt[] = [],
 ): EditorialEvidenceSpanCatalog {
+  const requiredBySourceId = new Map(requiredSources.map(item => [item.sourceId, item]));
   const sourceIdentityBySourceId = new Map<string, string>();
   const sourceAuthorityByCanonicalIdentity = new Map<string, {
     contentDigest: string;
@@ -131,7 +225,14 @@ export function createEditorialEvidenceSpanCatalog(
     }
     const canonicalSourceIdentity =
       createCanonicalEditorialSourceIdentity(source);
-    const sourceContentDigest = createSourceContentDigest(source);
+    const required = requiredBySourceId.get(source.sourceId);
+    const archive = required?.representation;
+    const htmlCapture = required?.htmlCapture;
+    const sourceContentDigest = htmlCapture ? digest(canonicalJson({ version: htmlCapture.format,
+      documentSha256: required.documentSha256, captureSha256: htmlCapture.captureSha256, content: source.summary })) :
+      archive ? digest(canonicalJson({ version: archive.format,
+      documentSha256: required.documentSha256, decodedSha256: archive.decodedSha256, content: source.summary })) :
+      createSourceContentDigest(source);
     const authoritySemantics = createSourceAuthoritySemantics(
       source,
       canonicalSourceIdentity,
@@ -169,7 +270,11 @@ export function createEditorialEvidenceSpanCatalog(
     });
 
     const content = source.summary || "";
-    for (const passage of createEditorialGroundingPassages(content)) {
+    const passages = required ? required.blocks.map(({ start, end }) => {
+      const text = content.slice(start, end);
+      return { start, end, text, evidenceSpecificity: classifyEditorialGroundingSpanSpecificity(text) };
+    }) : createEditorialGroundingPassages(content);
+    for (const passage of passages) {
       const range: EditorialEvidenceSpanRange = {
         start: passage.start,
         end: passage.end,

@@ -17,12 +17,16 @@ import {
 } from "../lib/creator/creatorScriptBuildScriptRepairCoordinator.ts";
 import { parseCreatorScriptBuildModelJson } from "../lib/creator/creatorScriptBuildProviderContract.ts";
 import { runCreatorScriptBuildScriptGenerationCoordinator } from "../lib/creator/creatorScriptBuildScriptGenerationCoordinator.ts";
-import { countCreatorScriptWords } from "../lib/creator/creatorScript.ts";
+import * as creatorScript from "../lib/creator/creatorScript.ts";
 import { prepareHistorical, repairOperations } from "./test-support/creator-script-repair-historical.mjs";
 import {
   ownerId, buildId, revision, generationNow, repairNow, clone, loadSetup,
   MemoryRepository, generationProposal, textWithWords, expectBlocked,
 } from "./test-support/creator-script-repair-replay.mjs";
+import * as responsesBudget from "../lib/creator/creatorScriptBuildOpenAIBudget.ts";
+import { budgetFixture, responseFixture, SOL, TEST_OUTPUT_TOKENS } from "./test-support/creator-script-responses-budget.mjs";
+import { CreatorScriptBuildStageExecutionError } from "../lib/creator/creatorScriptBuildResearchEditorialCoordinator.ts";
+const { countCreatorScriptWords, CREATOR_SCRIPT_NARRATION_CRITIQUE_VERSION } = creatorScript;
 
 const fixture = JSON.parse(fs.readFileSync(new URL("./fixtures/stage-0-19-live-repair-provider.json", import.meta.url), "utf8"));
 const require = createRequire(import.meta.url);
@@ -33,10 +37,11 @@ const providerCode = ts.transpileModule(fs.readFileSync("lib/creator/creatorScri
 function interceptedProvider(proposals) {
   const requests = [];
   class FakeOpenAI {
-    responses = { create: async (request) => {
+    responses = { create: async (request, options) => {
       requests.push(clone(request));
+      assert.equal(options.maxRetries, 0);
       const user = JSON.parse(request.input[1].content);
-      return { output_text: JSON.stringify(proposals(user, requests.length)) };
+      return responseFixture(request, proposals(user, requests.length));
     } };
   }
   const exports = {};
@@ -46,14 +51,19 @@ function interceptedProvider(proposals) {
       if (name === "node:crypto") return require(name);
       if (name === "openai") return { default: FakeOpenAI };
       if (name === "./creatorScriptBuildRepairProviderPolicy.ts") return { CREATOR_SCRIPT_BUILD_REPAIR_PROVIDER_POLICY_VERSION: policyVersion };
+      if (name === "./creatorScript.ts") return creatorScript;
       if (name === "./creatorScriptBuildProviderContract.ts") return { parseCreatorScriptBuildModelJson };
-      if (name === "../economics/index.ts") return { recordOpenAITextEconomics: async () => {} };
+      if (name === "./creatorScriptBuildOpenAIBudget.ts") return responsesBudget;
+      if (name === "./creatorScriptBuildResearchEditorialCoordinator.ts") return { CreatorScriptBuildStageExecutionError };
       return {};
     },
   });
-  return { requests, execute: (value) => exports.executeCreatorScriptBuildScriptRepairProvider({
-    ownerId, projectId: "synthetic-project", value,
-  }) };
+  const projectId = "synthetic-project";
+  const { budget, ledger } = budgetFixture({ ownerId, buildId, projectId, limits: {
+    creator_script_build_script_repair: { model: SOL, maxInputTokens: 500_000, maxOutputTokens: TEST_OUTPUT_TOKENS },
+  } });
+  const executors = exports.createCreatorScriptBuildProviderExecutors({ ownerId, projectId, responsesBudget: budget });
+  return { requests, ledger, execute: executors.executeScriptRepair };
 }
 
 async function setup() {
@@ -117,7 +127,8 @@ function assertExpandRequest(request, retry = false) {
   assert.equal(user.authorityContext.usage, "context_only_not_active_repair_instructions");
   assert.match(system, /authorityContext material is CONTEXT ONLY/);
   assert.deepEqual(request.text.format.schema.properties.section.properties.sectionId.enum, ["section-1"]);
-  assert.equal(request.max_output_tokens, undefined);
+  assert.equal(request.max_output_tokens, TEST_OUTPUT_TOKENS);
+  assert.equal(request.truncation, "disabled");
   if (retry) {
     assert.match(system, /previous candidate contained 221 words.*reason wrong_direction_expand/);
     assert.match(system, /at least 285 words and no more than 349 words/);
@@ -158,6 +169,8 @@ for (const recovery of [false, true]) {
       assert.equal(repository.build.failure.diagnostics.candidateAttemptCount, 2);
       assert.equal(repository.build.failure.diagnostics.lastRejectionReason, "wrong_direction_expand");
     }
+    assert.equal(provider.ledger.size, provider.requests.length);
+    assert([...provider.ledger.values()].every(entry => entry.settlement.state === "settled"));
     assertExpandRequest(provider.requests[0]);
     assertExpandRequest(provider.requests[1], true);
     const outcomes = repairOperations(repository);
@@ -171,6 +184,37 @@ for (const recovery of [false, true]) {
     assert.equal(repository.build.checkpoints.persistence, undefined);
   });
 }
+
+test("wire request scopes the independent narration finding to the active replacement", async () => {
+  const { roundInput } = await setup();
+  const active = createCreatorScriptBuildReplacementCandidateInput({
+    roundInput, buildId, sectionId: "section-1", ordinal: 1,
+  });
+  const provider = interceptedProvider((user) => response(user));
+  const finding = (sectionId, comparedSectionId) => ({
+    code: "EDITORIAL_DISTINCTIVENESS",
+    sectionId,
+    repairStrategy: "differentiate",
+    diagnostics: { failureType: "body_narration_repeated", comparedSectionId },
+  });
+  const repairableViolations = [
+    finding("section-2", "unrelated-body"),
+    finding("section-1", "retained-body"),
+  ];
+  await provider.execute({
+    ...active,
+    narrationCritiqueVersion: CREATOR_SCRIPT_NARRATION_CRITIQUE_VERSION,
+    repairableViolations,
+  });
+  const [request] = provider.requests;
+  const system = request.input[0].content;
+  assert.match(system, /complete narration of retained-body/);
+  assert.match(system, /Preserve its existing claim bindings and material qualifications/);
+  assert.doesNotMatch(system, /unrelated-body/);
+  assert.deepEqual(JSON.parse(request.input[1].content).repairSectionIds, ["section-1"]);
+  await provider.execute({ ...active, repairableViolations });
+  assert.doesNotMatch(provider.requests[1].input[0].content, /retained-body|unrelated-body/);
+});
 
 test("actual compression request has numeric hard bounds, target and required reduction", async () => {
   const { roundInput } = await setup();

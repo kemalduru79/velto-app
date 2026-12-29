@@ -11,6 +11,15 @@ import {
 } from "./creatorNarrativePolicy.ts";
 
 export const CREATOR_SCRIPT_VERSION = 1 as const;
+export const CREATOR_SCRIPT_NARRATION_CRITIQUE_VERSION = "body-narration-repeat-v1" as const;
+
+export function creatorScriptUsesNarrationCritique(version: string | undefined) {
+  if (version === undefined) return false;
+  if (version !== CREATOR_SCRIPT_NARRATION_CRITIQUE_VERSION) {
+    throw new Error("CREATOR_SCRIPT_NARRATION_CRITIQUE_VERSION_INVALID");
+  }
+  return true;
+}
 
 export const CREATOR_SCRIPT_GENERATION_PRIORITY_HIERARCHY = [
   "Immutable creator constraints",
@@ -1113,25 +1122,49 @@ export function createCreatorScriptDistinctivenessRepairContext(
 export type CreatorScriptEditorialDistinctivenessDiagnostic = {
   sectionId: string;
   comparedSectionId?: string;
-  failureType: "heading_insufficient_distinct_tokens" | "heading_token_overlap";
+  failureType: "heading_insufficient_distinct_tokens" | "heading_token_overlap" | "body_narration_repeated";
   role: string;
   meaningfulHeadingTokenCount: number;
   overlapRatio?: number;
+  repeatedNarrationWords?: number;
 };
 
 export function getCreatorScriptEditorialDistinctivenessDiagnostics(
   script: CreatorScript,
   plan: CreatorScriptSectionBudget[],
+  options: { checkRepeatedBodyNarration?: boolean } = {},
 ): CreatorScriptEditorialDistinctivenessDiagnostic[] {
   assertCreatorScriptMatchesSectionPlan(script, plan);
   const bodySections = script.sections.filter((section) => section.kind === "body");
   const budgetById = new Map(plan.map((section) => [section.id, section]));
   const failures: CreatorScriptEditorialDistinctivenessDiagnostic[] = [];
+  const firstBodyByNarration = new Map<string, string>();
   for (let index = 0; index < bodySections.length; index += 1) {
     const section = bodySections[index];
     const heading = clean(section.heading, 300);
-    if (!heading) continue;
     const tokens = new Set(creatorScriptHeadingTokens(heading));
+    if (options.checkRepeatedBodyNarration) {
+      // Only compare entire body passages. Shared terminology and short quotations are expected.
+      const narration = section.text.normalize("NFC").replace(/\s+/gu, " ").trim();
+      const repeatedNarrationWords = countCreatorScriptWords(narration);
+      if (repeatedNarrationWords >= 40) {
+        const comparedSectionId = firstBodyByNarration.get(narration);
+        if (comparedSectionId) {
+          failures.push({
+            sectionId: section.id,
+            comparedSectionId,
+            failureType: "body_narration_repeated",
+            role: budgetById.get(section.id)?.role || "",
+            meaningfulHeadingTokenCount: tokens.size,
+            overlapRatio: 1,
+            repeatedNarrationWords,
+          });
+        } else {
+          firstBodyByNarration.set(narration, section.id);
+        }
+      }
+    }
+    if (!heading) continue;
     if (tokens.size < 2) failures.push({
       sectionId: section.id,
       failureType: "heading_insufficient_distinct_tokens",
@@ -1400,6 +1433,7 @@ export function filterCreatorScriptDistinctiveRepairReplacements(input: {
   script: CreatorScript;
   replacements: unknown[];
   plan: CreatorScriptSectionBudget[];
+  checkRepeatedBodyNarration?: boolean;
 }) {
   if (input.replacements.length === 0) return {
     replacements: [],
@@ -1407,7 +1441,9 @@ export function filterCreatorScriptDistinctiveRepairReplacements(input: {
     rejectedSectionIds: [] as string[],
   };
   const candidate = mergeCreatorScriptReplacementSections(input);
-  const failures = getCreatorScriptEditorialDistinctivenessDiagnostics(candidate, input.plan);
+  const failures = getCreatorScriptEditorialDistinctivenessDiagnostics(candidate, input.plan, {
+    checkRepeatedBodyNarration: input.checkRepeatedBodyNarration,
+  });
   const replacementIds = new Set(input.replacements.map((replacement) => clean(record(replacement)?.id, 120)));
   const rejectedSectionIds = new Set<string>();
   for (const failure of failures) {

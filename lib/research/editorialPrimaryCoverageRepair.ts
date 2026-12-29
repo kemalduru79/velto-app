@@ -11,7 +11,7 @@ import {
   selectEditorialGroundingCandidateSpansForRequest,
   type EditorialGroundingCandidateSpan,
 } from "./editorialGroundingRepair.ts";
-import { createEditorialEvidenceSpanCatalog } from "./editorialEvidenceSpanCatalog.ts";
+import { createEditorialEvidenceSpanCatalog, normalizeRequiredOriginalSourceReceipts, type RequiredOriginalSourceReceipt } from "./editorialEvidenceSpanCatalog.ts";
 import { normalizeEditorialAnalysisRequest } from "./editorialAnalysisRequest.ts";
 import { canonicalResearchUrl } from "./orchestratedResearch.ts";
 import {
@@ -228,6 +228,28 @@ function normalizeFrozenGraph(value: unknown) {
   });
 }
 
+/** The provider receives the deterministic ranked subset of the canonical catalog. */
+export function selectEditorialPrimaryCoverageSpans(
+  canonicalSpans: readonly EditorialGroundingCandidateSpan[],
+  requiredSpanIds: readonly string[] = [],
+) {
+  const rankedSpans = canonicalSpans.toSorted((left, right) =>
+    Number(right.evidenceSpecificity === "concrete_observation") -
+      Number(left.evidenceSpecificity === "concrete_observation") ||
+    left.spanId.localeCompare(right.spanId),
+  );
+  const requested = new Set(requiredSpanIds);
+  const reserved = rankedSpans.filter(span => requested.has(span.spanId));
+  if (requested.size !== requiredSpanIds.length || reserved.length !== requested.size ||
+      reserved.length > 8 || reserved.length > MAX_EDITORIAL_GROUNDING_SPANS_PER_REQUEST) {
+    throw new Error("EDITORIAL_REQUIRED_PRIMARY_SPAN_RESERVATION_INVALID");
+  }
+  return [...reserved, ...selectEditorialGroundingCandidateSpansForRequest(
+    rankedSpans.filter(span => !requested.has(span.spanId)),
+    MAX_EDITORIAL_GROUNDING_SPANS_PER_REQUEST - reserved.length,
+  )];
+}
+
 /**
  * Validates the frozen first-pass graph and derives the repair target set on the
  * server. Client-supplied required ids are accepted only when they exactly match
@@ -235,6 +257,7 @@ function normalizeFrozenGraph(value: unknown) {
  */
 export function createEditorialPrimaryCoverageRepairContext(
   value: unknown,
+  requiredSources?: readonly RequiredOriginalSourceReceipt[],
 ): EditorialPrimaryCoverageRepairContext {
   const body = record(value);
   if (!body) throw new Error("EDITORIAL_PRIMARY_COVERAGE_REQUEST_INVALID");
@@ -291,21 +314,17 @@ export function createEditorialPrimaryCoverageRepairContext(
   // Verify every candidate in the immutable canonical catalog BEFORE applying
   // the request budget. Canonical span IDs/provenance must never be rebuilt from
   // a smaller source subset or inferred by the provider.
+  const verified = normalizeRequiredOriginalSourceReceipts(requiredSources, candidatePrimarySources);
+  const verifiedIds = new Set(verified.map(source => source.sourceId));
   const canonicalSpans = createEditorialEvidenceSpanCatalog(
-    candidatePrimarySources,
+    candidatePrimarySources, verified,
   ).spans;
   // The catalog is span-ID ordered, so prioritize concrete observations within
   // each source before the existing fair round-robin source budget. This caps
   // the model request without admitting unverified evidence or losing all spans
   // from later sources when research returns many primary documents.
-  const rankedCanonicalSpans = canonicalSpans.toSorted((left, right) =>
-    Number(right.evidenceSpecificity === "concrete_observation") -
-      Number(left.evidenceSpecificity === "concrete_observation") ||
-    left.spanId.localeCompare(right.spanId)
-  );
-  const candidateSpans = selectEditorialGroundingCandidateSpansForRequest(
-    rankedCanonicalSpans,
-    MAX_EDITORIAL_GROUNDING_SPANS_PER_REQUEST,
+  const candidateSpans = selectEditorialPrimaryCoverageSpans(
+    canonicalSpans, canonicalSpans.filter(span => verifiedIds.has(span.sourceId)).map(span => span.spanId),
   );
   // Zero candidate spans is a legitimate acquisition result. The route skips
   // provider selection and excludes still-unverified mandatory claims safely.

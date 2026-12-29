@@ -10,6 +10,8 @@ import {
 import {
   CreatorScriptBuildCoordinatorBlockedError,
   CreatorScriptBuildStageExecutionError,
+  CREATOR_SCRIPT_BUILD_EDITORIAL_OPERATION_CONTRACT_VERSION,
+  CREATOR_SCRIPT_BUILD_EDITORIAL_OPERATION_TYPE,
 } from "./creatorScriptBuildResearchEditorialCoordinator.ts";
 import type { CreatorScriptBuildRepository } from "../persistence/creatorScriptBuilds/types.ts";
 
@@ -17,10 +19,11 @@ export const CREATOR_SCRIPT_BUILD_EDITORIAL_ADJUDICATION_POLICY_VERSION =
   "creator-script-build-editorial-adjudication-recovery-v3" as const;
 
 type Step = {
-  kind: "proposal" | "adjudication";
+  kind: "proposal" | "adjudication" | "grounding";
   ordinal: 1 | 2;
   authority: CreatorScriptBuildJson;
   priorRejection: CreatorScriptBuildJson | null;
+  firstGroundingAuthority?: CreatorScriptBuildJson;
 };
 export type CreatorScriptBuildEditorialRecoveryContext = {
   buildId: string;
@@ -33,25 +36,75 @@ export function createCreatorScriptBuildEditorialRecoveryContext(input: {
   parentOperationId: string;
   assertAuthority: () => Promise<void>;
 }) {
-  const identity = (step: Step) => {
-    const semanticFingerprint = createHash("sha256").update(canonicalCreatorScriptBuildJson(JSON.parse(JSON.stringify({
+  const canonicalWireJson = (value: unknown) =>
+    canonicalCreatorScriptBuildJson(JSON.parse(JSON.stringify(value)));
+  const stepText = ({ kind, ordinal, authority, priorRejection }: Step) =>
+    canonicalWireJson({
       policyVersion: CREATOR_SCRIPT_BUILD_EDITORIAL_ADJUDICATION_POLICY_VERSION,
       reconciliationVersion: CLAIM_PROPOSITION_AUTHORITY_VERSION,
-      buildId: input.build.buildId, parentOperationId: input.parentOperationId, ...step,
-    })))).digest("hex");
+      buildId: input.build.buildId, parentOperationId: input.parentOperationId,
+      kind, ordinal, authority, priorRejection,
+    });
+  const identity = (step: Step) => {
+    const canonical = stepText(step);
     return {
       ownerId: input.build.ownerId, buildId: input.build.buildId, stage: "editorial" as const,
-      operationType: `creator_editorial_${step.kind}_attempt`, semanticFingerprint,
+      operationType: `creator_editorial_${step.kind}_attempt`,
+      semanticFingerprint: createHash("sha256").update(canonical).digest("hex"),
       contractVersion: CREATOR_SCRIPT_BUILD_EDITORIAL_ADJUDICATION_POLICY_VERSION,
+      editorialChild: {
+        parentOperationId: input.parentOperationId,
+        stepCanonicalJson: canonical,
+        firstStepCanonicalJson: step.firstGroundingAuthority === undefined ? undefined : stepText({
+          kind: "grounding", ordinal: 1, authority: step.firstGroundingAuthority, priorRejection: null,
+        }),
+      },
     };
+  };
+
+  const guarded = async <Value>(call: () => Promise<Value>, operationId: string): Promise<Value> => {
+    try {
+      return await call();
+    } catch (error) {
+      const code = error instanceof Error ? error.message.split(":").at(-1) : undefined;
+      if (code && [
+        "CREATOR_SCRIPT_BUILD_EDITORIAL_LEGACY_RECONCILIATION_REQUIRED",
+        "CREATOR_SCRIPT_BUILD_EDITORIAL_LOGICAL_SLOT_CONFLICT",
+        "CREATOR_SCRIPT_BUILD_EDITORIAL_SLOT_RECONCILIATION_REQUIRED",
+        "CREATOR_SCRIPT_BUILD_EDITORIAL_FIRST_GROUNDING_INVALID",
+        "CREATOR_SCRIPT_BUILD_EDITORIAL_FIRST_GROUNDING_UNPROVEN",
+        "CREATOR_SCRIPT_BUILD_EDITORIAL_PARENT_IDENTITY_INVALID",
+      ].includes(code)) {
+        throw new CreatorScriptBuildCoordinatorBlockedError({ code, buildId: input.build.buildId, operationId });
+      }
+      throw error;
+    }
+  };
+
+  const requireParent = async (grounding: boolean) => {
+    const parent = await input.repository.getOperationForOwner(
+      input.parentOperationId, input.build.buildId, input.build.ownerId,
+    );
+    if (!parent || parent.operationId !== input.parentOperationId ||
+        parent.buildId !== input.build.buildId || parent.ownerId !== input.build.ownerId ||
+        parent.stage !== "editorial" || parent.operationType !== CREATOR_SCRIPT_BUILD_EDITORIAL_OPERATION_TYPE ||
+        parent.contractVersion !== CREATOR_SCRIPT_BUILD_EDITORIAL_OPERATION_CONTRACT_VERSION ||
+        (parent.state !== "COMPLETED" && (grounding || parent.state !== "PENDING")) ||
+        createCreatorScriptBuildOperationId(parent) !== parent.operationId) {
+      throw new CreatorScriptBuildStageExecutionError({
+        category: "MODEL_CONTRACT",
+        code: "CREATOR_SCRIPT_BUILD_EDITORIAL_PARENT_IDENTITY_INVALID",
+        retryability: "NON_RETRYABLE",
+      });
+    }
   };
   const context: CreatorScriptBuildEditorialRecoveryContext = {
     buildId: input.build.buildId,
     runStep: async (step, execute) => {
       await input.assertAuthority();
       const request = identity(step);
-      const { operation, created } = await input.repository.requestOperation(request);
       const operationId = createCreatorScriptBuildOperationId(request);
+      const { operation, created } = await guarded(() => input.repository.requestOperation(request), operationId);
       if (operation.operationId !== operationId || operation.semanticFingerprint !== request.semanticFingerprint ||
           operation.contractVersion !== request.contractVersion || operation.operationType !== request.operationType ||
           operation.buildId !== request.buildId || operation.ownerId !== request.ownerId || operation.stage !== request.stage) {
@@ -75,6 +128,10 @@ export function createCreatorScriptBuildEditorialRecoveryContext(input: {
         throw new CreatorScriptBuildCoordinatorBlockedError({ code: "CREATOR_SCRIPT_BUILD_OPERATION_RECONCILIATION_REQUIRED",
           buildId: input.build.buildId, operationId });
       }
+      await input.assertAuthority();
+      await guarded(() => input.repository.admitEditorialChildDispatch({
+        ownerId: request.ownerId, buildId: request.buildId, parentOperationId: input.parentOperationId, operationId,
+      }), operationId);
       let outcome: CreatorScriptBuildJson;
       try {
         outcome = await execute(operationId);
@@ -84,18 +141,23 @@ export function createCreatorScriptBuildEditorialRecoveryContext(input: {
           new CreatorScriptBuildStageExecutionError({ category: "PROVIDER",
             code: "CREATOR_SCRIPT_BUILD_EDITORIAL_CHILD_OUTCOME_UNCLASSIFIED", retryability: "UNKNOWN_OUTCOME" });
         const uncertain = classified.retryability === "UNKNOWN_OUTCOME";
-        await input.repository.transitionOperation({ ...request, operationId, expectedState: "PENDING",
+        await guarded(() => input.repository.transitionOperation({ ...request, operationId, expectedState: "PENDING",
           nextState: uncertain ? "OUTCOME_UNCERTAIN" : "FAILED",
           failure: createCreatorScriptBuildFailure({ category: classified.category, code: classified.code,
             stage: "editorial", operationId, retryability: classified.retryability, diagnostics: { ...classified.diagnostics } }),
-        });
+        }), operationId);
         if (uncertain) throw new CreatorScriptBuildCoordinatorBlockedError({
           code: "CREATOR_SCRIPT_BUILD_OPERATION_RECONCILIATION_REQUIRED", buildId: input.build.buildId, operationId });
         throw classified;
       }
-      await input.repository.transitionOperation({ ...request, operationId, expectedState: "PENDING", nextState: "COMPLETED",
+      await guarded(() => input.repository.transitionOperation({ ...request, operationId, expectedState: "PENDING",
+        nextState: "COMPLETED",
+        editorialChild: {
+          parentOperationId: input.parentOperationId,
+          outcomeCanonicalJson: canonicalWireJson(outcome),
+        },
         resultReference: { policyVersion: request.contractVersion, fingerprint: request.semanticFingerprint, outcome },
-      });
+      }), operationId);
       await input.assertAuthority();
       return outcome;
     },
@@ -103,6 +165,7 @@ export function createCreatorScriptBuildEditorialRecoveryContext(input: {
   return {
     context,
     canResume: async (authority: CreatorScriptBuildJson) => {
+      await requireParent(false);
       const request = identity({ kind: "proposal", ordinal: 1, authority, priorRejection: null });
       const operation = await input.repository.getOperationForOwner(createCreatorScriptBuildOperationId(request), input.build.buildId, input.build.ownerId);
       return operation?.state === "COMPLETED";

@@ -65,6 +65,10 @@ try{
  await dialog.getByRole('textbox',{name:'Editorial review rationale'}).fill('Synthetic fixture review only: dated starting facts stay separate from explicit fiction.');
  assert.equal(await approve.isDisabled(),true,'rationale alone never grants approval');
  await dialog.getByRole('checkbox',{name:'I have inspected the claims, passages, scope and fiction labels and approve this draft scope.',exact:true}).check();
+ assert.equal(await approve.isDisabled(),true,'overall confirmation cannot stand in for passage decisions');
+ for(const passage of await dialog.getByRole('combobox',{name:/Review supporting passage/u}).all()) {
+   await passage.selectOption('supports');
+ }
  assert.equal(await approve.isEnabled(),true);
  await approve.click();
  const preview=page.getByRole('region',{name:'Unsaved script draft'});await preview.waitFor({state:'visible'});

@@ -2,11 +2,14 @@ import {createIntegratedFixture} from "./fixtures/creator-integrated-workflow.mj
 import {reviewForBuild} from "../lib/creator/creatorScriptBuildEditorialReview.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { createHash } from "node:crypto";
 
 import {
+  canonicalCreatorScriptBuildJson,
   createCreatorScriptBuildIdempotencyKey,
   createCreatorScriptBuildSnapshot,
 } from "../lib/creator/creatorScriptBuild.ts";
+import { creatorScriptBuildV2RecoveryMessage } from "../lib/creator/creatorScriptBuildClient.ts";
 import {
   createCreatorScriptBuildRuntime,
 } from "../lib/creator/creatorScriptBuildRuntime.server.ts";
@@ -168,7 +171,10 @@ function reviewAuthority(){
  const graph={version:"0.10H-1B",sources:[source],claims:[{claimId:"memory-claim",claimType:"FACT",text:source.summary,propositionKind:"world_state",origin:{attributedEntity:null,referencedWork:null}}],evidence:[{evidenceId:"memory-evidence",sourceId:source.sourceId,excerpt:source.summary,contextNote:null,locator:{section:"Synthetic register",page:null,timecodeStartSec:null,timecodeEndSec:null}}],links:[{claimId:"memory-claim",evidenceId:"memory-evidence",stance:"supports"}]};
  return {stage:"authority",status:"COMPLETED",outputReference:{version:"0.19E2B-authority-checkpoint-output-v1",result:{version:"0.19E2B-authority-result-v1",graph,sourceAssessments:[{sourceId:source.sourceId,directness:"secondary",reviewStatus:"usable",provenanceStatus:"complete",reviewReasons:[]}],permittedClaimIds:["memory-claim"],excludedPrimaryClaimIds:[],unresolvedClaimIds:[]}}};
 }
-function reviewed(build){const view=reviewForBuild(build);return {reviewId:view.reviewId,confirmed:true,excludedClaimIds:[],rationale:"Explicit synthetic runtime routing fixture review.",storyStructure:null};}
+function reviewedBuildView(view) {return {reviewId:view.reviewId,confirmed:true,excludedClaimIds:[],
+  supportReview:view.claims.flatMap(claim=>claim.support.map(passage=>({claimId:claim.claimId,evidenceId:passage.evidenceId,verdict:"supports"}))),
+  rationale:"Explicit synthetic runtime routing fixture review.",storyStructure:null};}
+function reviewed(build){return reviewedBuildView(reviewForBuild(build));}
 
 function build(state = "REQUESTED") {
   const value = snapshot();
@@ -346,7 +352,7 @@ for (const state of ["SCRIPT_GENERATED", "REPAIRING"]) {
   const fixture=await createIntegratedFixture();
   await fixture.runtime.advance({ownerId,buildId:fixture.repository.build.buildId});
   const paused=await fixture.runtime.advance({ownerId,buildId:fixture.repository.build.buildId});
-  await fixture.runtime.advance({ownerId,buildId:fixture.repository.build.buildId,editorialReviewDecision:{reviewId:paused.editorialReview.reviewId,confirmed:true,excludedClaimIds:[],rationale:"Explicit synthetic routing fixture review.",storyStructure:null}});
+  await fixture.runtime.advance({ownerId,buildId:fixture.repository.build.buildId,editorialReviewDecision:reviewedBuildView(paused.editorialReview)});
   const builds = new BuildRepository({...fixture.repository.build,state});
   const calls = [];
   const providers = zeroProviders();
@@ -486,6 +492,103 @@ assert.throws(
   assert.equal(first.build.buildId, second.build.buildId);
   assert.equal(builds.requestCalls, 2);
   assert.equal(providers.calls.count, 0);
+}
+
+// A v1 review receipt identifies a draft that needs to be rebuilt.
+{
+  const archived = build("ACCEPTED");
+  const view = reviewForBuild(archived);
+  const { graph, sourceAssessments: assessments } = archived.checkpoints.authority.outputReference.result;
+  const reviewId = createHash("sha256").update(canonicalCreatorScriptBuildJson({
+    version: "creator-editorial-review-v1",
+    buildId: archived.buildId,
+    snapshot: archived.snapshot,
+    graph,
+    assessments,
+    standardPlan: view.standardPlan,
+    fictionPlan: view.fictionPlan,
+  })).digest("hex");
+  archived.checkpoints.script_generation = {
+    status: "COMPLETED",
+    outputReference: {
+      version: "0.19E3A-script-generation-checkpoint-output-v1",
+      result: {
+        version: "0.19E3A-script-generation-result-v1",
+        script: { documentText: "Preserved legacy draft." },
+        editorialReviewDecision: {
+          reviewId, confirmed: true, excludedClaimIds: [], rationale: "Legacy fixture review.",
+          storyStructure: null,
+        },
+      },
+    },
+  };
+  archived.resultAuthority = { archive: "Accepted draft provenance" };
+  const builds = new Map([[archived.idempotencyKey, archived]]);
+  const before = clone(archived);
+  const project = new ProjectRepository();
+  const providers = zeroProviders();
+  const runtime = createCreatorScriptBuildRuntime({
+    buildRepository: {
+      async request(input) {
+        const key = createCreatorScriptBuildIdempotencyKey(input);
+        const existing = builds.get(key);
+        if (existing) return { build: clone(existing), created: false, resolution: "REUSE_IN_PROGRESS" };
+        assert.equal(input.ownerId, ownerId);
+        const created = {...build(), buildId: "recovery-build", snapshot: clone(input.snapshot), idempotencyKey: key};
+        builds.set(key, created);
+        return { build: clone(created), created: true, resolution: "CREATED" };
+      },
+      async getForOwner(buildId, requestedOwnerId) {
+        return clone([...builds.values()].find(row => row.buildId === buildId && row.ownerId === requestedOwnerId) ?? null);
+      },
+    },
+    projectRepository: project,
+    providers: providers.value,
+  });
+  const api = createCreatorScriptBuildApiController({
+    authenticate: async request => ({ownerId: request.headers.get("authorization") === "Bearer other" ? otherOwnerId : ownerId}),
+    featureEnabled: () => true,
+    createSnapshot: async () => archived.snapshot,
+    createRuntime: async () => runtime,
+  });
+  const post = (body, token = "owner") => api.post(new Request("http://fixture.local/api/creator-script-build", {
+    method: "POST", headers: {authorization: "Bearer " + token}, body: JSON.stringify(body),
+  }));
+  const oldAdvance = {action: "advance", buildId: archived.buildId, draftOnly: true};
+  const oldInstall = {action: "install", buildId: archived.buildId, projectId, confirmed: true, draftFingerprint: "a".repeat(64)};
+  for (const body of [oldAdvance, oldInstall]) {
+    const denied = await post(body);
+    assert.equal(denied.status, 422);
+    assert.equal(denied.body.code, "CREATOR_EDITORIAL_DRAFT_REBUILD_REQUIRED");
+    assert.equal((await post(body, "other")).status, 404);
+  }
+  const start = {action: "start", projectId, expectedProjectUpdatedAt: revision, strategyFingerprint: archived.snapshot.strategyFingerprint, draftOnly: true};
+  const replacements = await Promise.all([post(start), post(start)]);
+  assert.deepEqual(replacements.map(reply => reply.status), [200, 200]);
+  assert.deepEqual(replacements.map(reply => reply.body.buildId), ["recovery-build", "recovery-build"]);
+  assert.deepEqual(new Set(replacements.map(reply => reply.body.disposition)), new Set(["CREATED", "REUSE_IN_PROGRESS"]));
+  assert.equal(builds.size, 2);
+  const replacement = [...builds.values()].find(row => row.buildId === "recovery-build");
+  const {creatorScriptEditorialReviewRecovery: recoveryVersion, ...originalVersions} = replacement.snapshot.contractVersions;
+  assert.equal(recoveryVersion, "creator-editorial-review-v2");
+  assert.deepEqual({...replacement.snapshot, contractVersions: originalVersions}, archived.snapshot);
+  assert.deepEqual(replacement.checkpoints, {});
+  assert.deepEqual(archived, before);
+  assert.equal(providers.calls.count, 0);
+  assert.match(creatorScriptBuildV2RecoveryMessage({code:"CREATOR_EDITORIAL_DRAFT_REBUILD_REQUIRED",language:"en"}), /Start Build Script again/);
+  assert.match(creatorScriptBuildV2RecoveryMessage({code:"CREATOR_EDITORIAL_REVIEW_INVALID_OR_STALE",language:"en"}), /Reopen the project/);
+
+  for (const state of ["PERSISTED", "STALE"]) {
+    archived.state = state;
+    assert.equal((await runtime.request({ownerId, snapshot:archived.snapshot})).build.buildId, archived.buildId);
+  }
+
+  // A current receipt stripped of its verdicts is corruption, not a v1 receipt.
+  archived.state = "ACCEPTED";
+  archived.checkpoints.script_generation.outputReference.result.editorialReviewDecision.reviewId = view.reviewId;
+  assert.equal((await post(start)).body.buildId, archived.buildId);
+  assert.equal((await post({...oldAdvance, editorialReviewDecision: reviewed(archived)})).body.code, "CREATOR_EDITORIAL_REVIEW_INVALID_OR_STALE");
+  assert.equal(builds.size, 2);
 }
 
 // Status is a read-only durable projection and owner scoping is mandatory.
@@ -767,7 +870,10 @@ assert.match(snapshotSource, /profileSnapshot/);
 assert.match(snapshotSource, /CREATOR_SCRIPT_BUILD_CONTRACT_VERSIONS/);
 assert.match(providerSource, /requestOperation|operation ledger|CreatorScriptBuildProviderExecutors/);
 assert.doesNotMatch(providerSource, /fetch\s*\(\s*["'`]\/api\//);
-assert.match(providerSource, /recordOpenAITextEconomics/);
+assert.match(providerSource, /executeBudgetedCreatorScriptBuildResponse/);
+assert.match(routeSource, /loadCreatorScriptBuildBudgets/);
+assert.match(providerSource, /CREATOR_SCRIPT_BUILD_RESEARCH_BUDGET_UNAVAILABLE/);
+assert.match(providerSource, /requireConfirmedProviderOutcome: true/);
 assert.match(providerSource, /persistEconomicOperationBestEffort/);
 assert.match(apiSource, /value\?\.trim\(\)\.toLowerCase\(\) === "true"/);
 assert.match(apiSource, /terminalStatus/);
