@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { createHash } from "node:crypto";
+import ts from "typescript";
 import { execFileSync } from "node:child_process";
 import { CANONICAL_REPLACEMENT_MIGRATION, verifyCanonicalReplacementMigrationInventory } from "./quality/p0-workspace-scope.mjs";
 
@@ -163,6 +164,45 @@ const reviewedProviderPrefixes = [
   "lib/providers/music/",
   "lib/providers/research/",
 ];
+// Exact Step 201 provider lint remediation. A protected provider path remains
+// rejected unless the original and reviewed type-only candidate emit identical
+// JavaScript under the locked compiler; arbitrary future changes still fail.
+const reviewedProviderTypeOnly = Object.freeze({
+  path: "lib/providers/image/openAIImageAdapter.ts",
+  baselineSha256: "7bb74a13ffa4146448c9619049b4480baaf2bc1194f00d755a5736cd426ff1bd",
+  candidateSha256: "22c1bad2eaed5e4cb2e43b64f6675276495a7962a78309f163f417af51ce2b1d",
+  emittedSha256: "8ad779fa2810b39f57000a5b572e5df2368cdddfc152e07b2e400ae365fbeba6",
+  compilerVersion: "5.9.3",
+});
+const sourceSha256 = (value) => createHash("sha256").update(value).digest("hex");
+function reviewedProviderTypeOnlyMatches(file) {
+  if (file !== reviewedProviderTypeOnly.path || ts.version !== reviewedProviderTypeOnly.compilerVersion) return false;
+  try {
+    if (!fs.lstatSync(file).isFile()) return false;
+    const baseline = execFileSync("git", ["show", `${STARTING_HEAD}:${file}`]);
+    const current = fs.readFileSync(file);
+    const indexed = execFileSync("git", ["show", `:${file}`]);
+    if (sourceSha256(baseline) !== reviewedProviderTypeOnly.baselineSha256 ||
+        sourceSha256(current) !== reviewedProviderTypeOnly.candidateSha256 ||
+        !current.equals(indexed)) return false;
+    const emit = (bytes) => ts.transpileModule(bytes.toString("utf8"), {
+      fileName: file,
+      compilerOptions: {
+        target: ts.ScriptTarget.ES2017,
+        module: ts.ModuleKind.ESNext,
+        isolatedModules: true,
+        esModuleInterop: true,
+      },
+      reportDiagnostics: true,
+    });
+    const oldEmit = emit(baseline);
+    const newEmit = emit(current);
+    const hasErrors = (result) => (result.diagnostics || []).some((item) => item.category === ts.DiagnosticCategory.Error);
+    return !hasErrors(oldEmit) && !hasErrors(newEmit) &&
+      oldEmit.outputText === newEmit.outputText &&
+      sourceSha256(oldEmit.outputText) === reviewedProviderTypeOnly.emittedSha256;
+  } catch { return false; }
+}
 const reviewedCreditFiles = new Set([
   "lib/credits/creatorAccountingAdmission.ts",
   "lib/credits/serverMetering.ts",
@@ -176,7 +216,8 @@ for (const prefix of ["lib/providers/", "lib/credits/", "lib/queue/", "worker/"]
   const drifted = changedFiles.some((file) => {
     if (!file.startsWith(prefix)) return false;
     if (prefix === "lib/providers/") {
-      return !reviewedProviderPrefixes.some((allowedPrefix) => file.startsWith(allowedPrefix));
+      return !reviewedProviderPrefixes.some((allowedPrefix) => file.startsWith(allowedPrefix)) &&
+        !reviewedProviderTypeOnlyMatches(file);
     }
     if (prefix === "lib/credits/") {
       if (reviewedCreditFiles.has(file)) return false;

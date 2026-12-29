@@ -323,6 +323,10 @@ const CANONICAL_HISTORICAL_PRESERVATION_FILE_HASHES = Object.freeze({
   "scripts/creator-historical-research-preservation-test.mjs": "7d051df28e6d8fb00cc36a34a4a6aaadb6fd75ee2ca4505c52cb9aaa1a92fe13",
   "scripts/creator-pr45-historical-compat-test.mjs": "6fc4e2e88ad7325487595fa1eba2bb520e06e7582ff11e1586680ca6487fed9a",
 });
+// Step 204: exact proof-preserving security gate update; old pins remain.
+const STEP204_TYPE_ONLY_GATE_HASHES = Object.freeze({
+  "scripts/stage-0-9a-security-consent-baseline-test.mjs": "b56928d7403b3c1b8560676c8c7f22657c20b24b541b64cc090213bfdbf0b489",
+});
 // Original 11 gate-only paths, unchanged. All extraction/safety/reconciliation
 // additions are exact content pins above, never new prefixes or exemptions.
 export const GATE_FILES = Object.freeze([
@@ -399,7 +403,8 @@ export function unreviewedWorkspacePaths(paths, allowed, prefixes = [], options 
     const candidateCanonicalRegression = CANONICAL_REGRESSION_RECONCILIATION_FILE_HASHES[file];
     const candidateR4Reconciliation = CANONICAL_R4_RECONCILIATION_FILE_HASHES[file];
     const candidateHistoricalPreservation = CANONICAL_HISTORICAL_PRESERVATION_FILE_HASHES[file];
-    if (expected || reviewedReplacement || reviewedEvidenceRecovery || reviewedClaimGrounding || reviewedLegacyDraftRecovery || reviewedRequiredSourcePassages || reviewedRequiredSourceBuild || reviewedM2ClaimOrigin || reviewedM2SourceIdentity || reviewedM2PrefreezeGrounding || reviewedM2EditorialCapacity || reviewedM2EditorialRequiredSupport || reviewedM2SourceBoundEvidence || reviewedM2ScientificV2Offline || reviewedM2ScientificSupervisor || reviewedM2DependencyRemediation || reviewedM2HtmlCaptureV2 || reviewedExpandedSprint || reviewedFocusedClosure || reviewedCap12 || reviewedToolingRemediation || candidateCap24R3 || candidateBudgetClosure || candidateEconomicActivation || candidateCanonicalRegression || candidateR4Reconciliation || candidateHistoricalPreservation) {
+    const candidateStep204TypeOnlyGate = STEP204_TYPE_ONLY_GATE_HASHES[file];
+    if (expected || reviewedReplacement || reviewedEvidenceRecovery || reviewedClaimGrounding || reviewedLegacyDraftRecovery || reviewedRequiredSourcePassages || reviewedRequiredSourceBuild || reviewedM2ClaimOrigin || reviewedM2SourceIdentity || reviewedM2PrefreezeGrounding || reviewedM2EditorialCapacity || reviewedM2EditorialRequiredSupport || reviewedM2SourceBoundEvidence || reviewedM2ScientificV2Offline || reviewedM2ScientificSupervisor || reviewedM2DependencyRemediation || reviewedM2HtmlCaptureV2 || reviewedExpandedSprint || reviewedFocusedClosure || reviewedCap12 || reviewedToolingRemediation || candidateCap24R3 || candidateBudgetClosure || candidateEconomicActivation || candidateCanonicalRegression || candidateR4Reconciliation || candidateHistoricalPreservation || candidateStep204TypeOnlyGate) {
       try {
         const target = path.join(root, file);
         if (!fs.lstatSync(target).isFile() || !fs.realpathSync(target).startsWith(root + path.sep)) return true;
@@ -425,7 +430,8 @@ export function unreviewedWorkspacePaths(paths, allowed, prefixes = [], options 
              workingHash !== candidateEconomicActivation &&
              workingHash !== candidateCanonicalRegression &&
              workingHash !== candidateR4Reconciliation &&
-             workingHash !== candidateHistoricalPreservation) return true;
+             workingHash !== candidateHistoricalPreservation &&
+             workingHash !== candidateStep204TypeOnlyGate) return true;
         // A reviewed working file must not hide a different staged candidate.
         const index = staged.has(file) ? execFileSync("git", ["show", `:${file}`], { ...gitOptions, encoding: undefined }) : null;
         return index !== null && createHash("sha256").update(index).digest("hex") !== workingHash;
