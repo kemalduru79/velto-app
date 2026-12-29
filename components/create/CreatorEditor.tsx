@@ -88,11 +88,17 @@ export default function CreatorEditor({
   const editorRef = useRef<HTMLElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [sourceDurationSec, setSourceDurationSec] = useState(0);
+  const mediaSourceKey = JSON.stringify([selectedScene?.creatorSceneId, selectedScene?.videoUrl]);
+  const [previousMediaSourceKey, setPreviousMediaSourceKey] = useState(mediaSourceKey);
+  if (previousMediaSourceKey !== mediaSourceKey) {
+    setPreviousMediaSourceKey(mediaSourceKey);
+    setSourceDurationSec(0);
+  }
   const [textDraft, setTextDraft] = useState("");
   const [narrationDraft, setNarrationDraft] = useState("");
   const [dialogueDraft, setDialogueDraft] = useState("");
   const [selectedMediaFingerprint, setSelectedMediaFingerprint] = useState("");
-  const canonicalTextRef = useRef("");
+  const [loadedCanonicalText, setLoadedCanonicalText] = useState("");
   const selectedMediaUrl = selectedScene?.renderMode === "image"
     ? selectedScene.image
     : selectedScene?.videoUrl;
@@ -104,24 +110,20 @@ export default function CreatorEditor({
     return () => window.cancelAnimationFrame(frame);
   }, []);
 
-  useEffect(() => {
-    setSourceDurationSec(0);
-  }, [selectedScene?.creatorSceneId, selectedScene?.videoUrl]);
-
-  useEffect(() => {
-    if (!selectedScene) return;
+  if (selectedScene) {
     const canonical = JSON.stringify([
       selectedScene.creatorSceneId,
       selectedScene.text || "",
       selectedScene.narration || "",
       selectedScene.dialogue || "",
     ]);
-    if (canonical === canonicalTextRef.current) return;
-    canonicalTextRef.current = canonical;
-    setTextDraft(selectedScene.text || "");
-    setNarrationDraft(selectedScene.narration || "");
-    setDialogueDraft(selectedScene.dialogue || "");
-  }, [selectedScene]);
+    if (canonical !== loadedCanonicalText) {
+      setLoadedCanonicalText(canonical);
+      setTextDraft(selectedScene.text || "");
+      setNarrationDraft(selectedScene.narration || "");
+      setDialogueDraft(selectedScene.dialogue || "");
+    }
+  }
 
   useEffect(() => {
     let active = true;

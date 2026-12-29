@@ -72,14 +72,14 @@ export class OpenAIImageAdapter implements ImageProvider {
             quality: input.quality,
             input_fidelity: input.referenceFidelity || "high",
             stream: false,
-          } as any)) as unknown as ImageApiResponse)
+          } as OpenAI.Images.ImageEditParamsNonStreaming)) as unknown as ImageApiResponse)
         : ((await client.images.generate({
             model: input.model,
             prompt: input.prompt,
             size: input.size,
             quality: input.quality,
             stream: false,
-          } as any)) as unknown as ImageApiResponse);
+          } as OpenAI.Images.ImageGenerateParamsNonStreaming)) as unknown as ImageApiResponse);
 
       const base64 = result.data?.[0]?.b64_json?.trim();
 

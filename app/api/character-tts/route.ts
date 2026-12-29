@@ -97,13 +97,18 @@ export async function POST(req: NextRequest) {
         "Cache-Control": "no-store",
       },
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("character-tts error:", error);
 
     return NextResponse.json(
       {
         ok: false,
-        error: error?.message || "Character TTS failed",
+        error:
+          typeof error === "object" && error !== null &&
+          "message" in error && typeof error.message === "string" &&
+          error.message
+            ? error.message
+            : "Character TTS failed",
       },
       { status: 500 }
     );

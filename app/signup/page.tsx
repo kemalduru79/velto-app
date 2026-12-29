@@ -2,11 +2,10 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ChangeEvent, FormEvent, useEffect, useState } from "react";
+import { ChangeEvent, FormEvent, useEffect, useState, useSyncExternalStore } from "react";
 import { authService } from "@/lib/auth";
 import {
   buildAuthHref,
-  DEFAULT_AUTH_RETURN_TO,
   getReturnToFromSearch,
 } from "@/lib/auth/redirects";
 import { useLanguage, type Language } from "@/lib/useLanguage";
@@ -97,6 +96,19 @@ function localizeSignupError(message: string, language: Language) {
   return message;
 }
 
+function subscribeToLocationSearch(onChange: () => void) {
+  window.addEventListener("popstate", onChange);
+  return () => window.removeEventListener("popstate", onChange);
+}
+
+function readLocationSearch() {
+  return window.location.search;
+}
+
+function readServerLocationSearch() {
+  return "";
+}
+
 export default function SignupPage() {
   const router = useRouter();
   const { language, setLanguage } = useLanguage();
@@ -106,7 +118,12 @@ export default function SignupPage() {
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [termsAccepted, setTermsAccepted] = useState(false);
-  const [returnTo, setReturnTo] = useState(DEFAULT_AUTH_RETURN_TO);
+  const search = useSyncExternalStore(
+    subscribeToLocationSearch,
+    readLocationSearch,
+    readServerLocationSearch,
+  );
+  const returnTo = getReturnToFromSearch(search);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
@@ -115,15 +132,13 @@ export default function SignupPage() {
     `${buildAuthHref(pathname, returnTo)}&lang=${language}`;
 
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
+    const params = new URLSearchParams(search);
     const requestedLanguage = params.get("lang");
-
-    setReturnTo(getReturnToFromSearch(window.location.search));
 
     if (requestedLanguage === "tr" || requestedLanguage === "en") {
       setLanguage(requestedLanguage);
     }
-  }, [setLanguage]);
+  }, [search, setLanguage]);
 
   const handleSignup = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();

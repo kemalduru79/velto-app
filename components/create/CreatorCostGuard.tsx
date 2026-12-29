@@ -23,6 +23,12 @@ export const CREATOR_COST_GUARD_CONFIRMATION_THRESHOLD = 6;
 
 export default function CreatorCostGuard({ request, language, onConfirm, onCancel }: Props) {
   const [submitting, setSubmitting] = useState(false);
+  const [previousRequest, setPreviousRequest] = useState(request);
+  // A new request must never inherit another request's submission state.
+  if (previousRequest !== request) {
+    setPreviousRequest(request);
+    setSubmitting(false);
+  }
   const dialogRef = useRef<HTMLElement | null>(null);
   const confirmButtonRef = useRef<HTMLButtonElement | null>(null);
   const cancelRef = useRef(onCancel);
@@ -49,7 +55,6 @@ export default function CreatorCostGuard({ request, language, onConfirm, onCance
   useEffect(() => {
     if (!request || !requiresExplicitConfirmation) return;
 
-    setSubmitting(false);
     const previouslyFocused = document.activeElement as HTMLElement | null;
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
