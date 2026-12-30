@@ -327,6 +327,11 @@ const CANONICAL_HISTORICAL_PRESERVATION_FILE_HASHES = Object.freeze({
 const STEP204_TYPE_ONLY_GATE_HASHES = Object.freeze({
   "scripts/stage-0-9a-security-consent-baseline-test.mjs": "b56928d7403b3c1b8560676c8c7f22657c20b24b541b64cc090213bfdbf0b489",
 });
+// Isolated ws 8.23.4 security candidate; retain exact prior release inputs.
+const STEP207_WS_SECURITY_FILE_HASHES = Object.freeze({
+  "package-lock.json": Object.freeze(["2c5c6e05cf93f4553a03bea0cb3e3423b05c44016cf2dca955e89903e52e88ff"]),
+  "export-service/package-lock.json": Object.freeze(["f93238cabb52f2856b40de54d820a28db806e700a6e927769a350ccc54a0f195", "78f8a27d1bce69caf9cfd4dc890f06a1eff9688fcb1088b4f8ea551049c931b2"]),
+});
 // Original 11 gate-only paths, unchanged. All extraction/safety/reconciliation
 // additions are exact content pins above, never new prefixes or exemptions.
 export const GATE_FILES = Object.freeze([
@@ -404,7 +409,8 @@ export function unreviewedWorkspacePaths(paths, allowed, prefixes = [], options 
     const candidateR4Reconciliation = CANONICAL_R4_RECONCILIATION_FILE_HASHES[file];
     const candidateHistoricalPreservation = CANONICAL_HISTORICAL_PRESERVATION_FILE_HASHES[file];
     const candidateStep204TypeOnlyGate = STEP204_TYPE_ONLY_GATE_HASHES[file];
-    if (expected || reviewedReplacement || reviewedEvidenceRecovery || reviewedClaimGrounding || reviewedLegacyDraftRecovery || reviewedRequiredSourcePassages || reviewedRequiredSourceBuild || reviewedM2ClaimOrigin || reviewedM2SourceIdentity || reviewedM2PrefreezeGrounding || reviewedM2EditorialCapacity || reviewedM2EditorialRequiredSupport || reviewedM2SourceBoundEvidence || reviewedM2ScientificV2Offline || reviewedM2ScientificSupervisor || reviewedM2DependencyRemediation || reviewedM2HtmlCaptureV2 || reviewedExpandedSprint || reviewedFocusedClosure || reviewedCap12 || reviewedToolingRemediation || candidateCap24R3 || candidateBudgetClosure || candidateEconomicActivation || candidateCanonicalRegression || candidateR4Reconciliation || candidateHistoricalPreservation || candidateStep204TypeOnlyGate) {
+    const candidateStep207WsSecurity = STEP207_WS_SECURITY_FILE_HASHES[file];
+    if (expected || reviewedReplacement || reviewedEvidenceRecovery || reviewedClaimGrounding || reviewedLegacyDraftRecovery || reviewedRequiredSourcePassages || reviewedRequiredSourceBuild || reviewedM2ClaimOrigin || reviewedM2SourceIdentity || reviewedM2PrefreezeGrounding || reviewedM2EditorialCapacity || reviewedM2EditorialRequiredSupport || reviewedM2SourceBoundEvidence || reviewedM2ScientificV2Offline || reviewedM2ScientificSupervisor || reviewedM2DependencyRemediation || reviewedM2HtmlCaptureV2 || reviewedExpandedSprint || reviewedFocusedClosure || reviewedCap12 || reviewedToolingRemediation || candidateCap24R3 || candidateBudgetClosure || candidateEconomicActivation || candidateCanonicalRegression || candidateR4Reconciliation || candidateHistoricalPreservation || candidateStep204TypeOnlyGate || candidateStep207WsSecurity) {
       try {
         const target = path.join(root, file);
         if (!fs.lstatSync(target).isFile() || !fs.realpathSync(target).startsWith(root + path.sep)) return true;
@@ -431,7 +437,8 @@ export function unreviewedWorkspacePaths(paths, allowed, prefixes = [], options 
              workingHash !== candidateCanonicalRegression &&
              workingHash !== candidateR4Reconciliation &&
              workingHash !== candidateHistoricalPreservation &&
-             workingHash !== candidateStep204TypeOnlyGate) return true;
+             workingHash !== candidateStep204TypeOnlyGate &&
+             !candidateStep207WsSecurity?.includes(workingHash)) return true;
         // A reviewed working file must not hide a different staged candidate.
         const index = staged.has(file) ? execFileSync("git", ["show", `:${file}`], { ...gitOptions, encoding: undefined }) : null;
         return index !== null && createHash("sha256").update(index).digest("hex") !== workingHash;
