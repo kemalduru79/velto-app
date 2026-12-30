@@ -336,6 +336,11 @@ const STEP207_WS_SECURITY_FILE_HASHES = Object.freeze({
   "package-lock.json": Object.freeze(["2c5c6e05cf93f4553a03bea0cb3e3423b05c44016cf2dca955e89903e52e88ff"]),
   "export-service/package-lock.json": Object.freeze(["f93238cabb52f2856b40de54d820a28db806e700a6e927769a350ccc54a0f195", "78f8a27d1bce69caf9cfd4dc890f06a1eff9688fcb1088b4f8ea551049c931b2"]),
 });
+// Exact previously qualified December Count/Paid Parity files, retained separately.
+const M2_ECONOMIC_PARITY_FILE_HASHES = Object.freeze({
+  "docs/m2-creator-script-budget-v1.proposal.sql": "636476c09b384f3b836b2fb724aab6a550e2fda3816d14a1e900fbdd0f6f1eb1",
+  "lib/creator/creatorScriptBuildBudgetRepository.server.ts": "e8e8e96638c22d31106e032580189c1e3bba0ffa0ebc8c62883f78b79a3d0e17",
+});
 // Exact candidate historical quality restoration hashes; existing admissions preserved.
 const HISTORICAL_QUALITY_RECOVERY_FILE_HASHES = Object.freeze({
   "lib/creator/creatorHistoricalQualityCore.ts": "7c36049357abec6062837cb5144e271d2d09a728d8ecbdbda963a623083550d8",
@@ -442,13 +447,14 @@ export function unreviewedWorkspacePaths(paths, allowed, prefixes = [], options 
     const candidateHistoricalPreservation = CANONICAL_HISTORICAL_PRESERVATION_FILE_HASHES[file];
     const candidateStep204TypeOnlyGate = STEP204_TYPE_ONLY_GATE_HASHES[file];
     const candidateStep207WsSecurity = STEP207_WS_SECURITY_FILE_HASHES[file];
+    const economicParity = M2_ECONOMIC_PARITY_FILE_HASHES[file];
     const historicalQualityRecovery = HISTORICAL_QUALITY_RECOVERY_FILE_HASHES[file];
-    if (historicalQualityRecovery || expected || reviewedReplacement || reviewedEvidenceRecovery || reviewedClaimGrounding || reviewedLegacyDraftRecovery || reviewedRequiredSourcePassages || reviewedRequiredSourceBuild || reviewedM2ClaimOrigin || reviewedM2SourceIdentity || reviewedM2PrefreezeGrounding || reviewedM2EditorialCapacity || reviewedM2EditorialRequiredSupport || reviewedM2SourceBoundEvidence || reviewedM2ScientificV2Offline || reviewedM2ScientificSupervisor || reviewedM2DependencyRemediation || reviewedM2HtmlCaptureV2 || reviewedExpandedSprint || reviewedFocusedClosure || reviewedCap12 || reviewedToolingRemediation || candidateCap24R3 || candidateBudgetClosure || candidateEconomicActivation || candidateCanonicalRegression || candidateR4Reconciliation || candidateHistoricalPreservation || candidateStep204TypeOnlyGate || candidateStep207WsSecurity) {
+    if (economicParity || historicalQualityRecovery || expected || reviewedReplacement || reviewedEvidenceRecovery || reviewedClaimGrounding || reviewedLegacyDraftRecovery || reviewedRequiredSourcePassages || reviewedRequiredSourceBuild || reviewedM2ClaimOrigin || reviewedM2SourceIdentity || reviewedM2PrefreezeGrounding || reviewedM2EditorialCapacity || reviewedM2EditorialRequiredSupport || reviewedM2SourceBoundEvidence || reviewedM2ScientificV2Offline || reviewedM2ScientificSupervisor || reviewedM2DependencyRemediation || reviewedM2HtmlCaptureV2 || reviewedExpandedSprint || reviewedFocusedClosure || reviewedCap12 || reviewedToolingRemediation || candidateCap24R3 || candidateBudgetClosure || candidateEconomicActivation || candidateCanonicalRegression || candidateR4Reconciliation || candidateHistoricalPreservation || candidateStep204TypeOnlyGate || candidateStep207WsSecurity) {
       try {
         const target = path.join(root, file);
         if (!fs.lstatSync(target).isFile() || !fs.realpathSync(target).startsWith(root + path.sep)) return true;
         const workingHash = createHash("sha256").update(fs.readFileSync(target)).digest("hex");
-        if (workingHash !== historicalQualityRecovery && workingHash !== expected && workingHash !== reviewedReplacement &&
+        if (workingHash !== economicParity && workingHash !== historicalQualityRecovery && workingHash !== expected && workingHash !== reviewedReplacement &&
             workingHash !== reviewedEvidenceRecovery && workingHash !== reviewedClaimGrounding &&
             workingHash !== reviewedLegacyDraftRecovery &&
             workingHash !== reviewedRequiredSourcePassages &&

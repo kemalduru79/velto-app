@@ -119,6 +119,7 @@ export async function loadCreatorScriptBuildBudgets(scope: BuildScope) {
     creator_script_build_primary_coverage_selection: "gpt-6-luna",
     creator_script_build_script_generation: "gpt-6.1-sol",
     creator_script_build_script_repair: "gpt-6.1-sol",
+    creator_script_build_final_semantic_review: "gpt-6.1-sol",
   } as const;
   const completeBuildScope = Object.entries(normalBuildRequirements).every(([op, model]) =>
     responsesBudget.operationLimits[op]?.model === model);

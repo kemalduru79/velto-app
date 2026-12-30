@@ -163,6 +163,19 @@ begin
   perform pg_advisory_xact_lock(54802, hashtext(b::text));
   if public.velto_script_budget_scope_v1(o,j,b) is null then return null; end if;
   select * into strict authz from velto_script_budget.authorizations where build_id = b;
+  -- Count admission must not consume allowance for an operation the paid boundary forbids.
+  if not coalesce(
+    (p->>'model' = 'gpt-6-luna' and op = any(array[
+        'creator_script_build_editorial_proposal',
+        'creator_script_build_claim_origin_adjudication',
+        'creator_script_build_editorial_grounding',
+        'creator_script_build_grounding_partition',
+        'creator_script_build_grounding_coverage',
+        'creator_script_build_primary_coverage_selection'])) or
+    (p->>'model' = 'gpt-6.1-sol' and op = any(array[
+        'creator_script_build_script_generation',
+        'creator_script_build_script_repair',
+        'creator_script_build_final_semantic_review'])), false) then return null; end if;
   limits := authz.approved_operations->op;
   if not authz.count_approved or limits->>'model' is distinct from p->>'model' or
      not coalesce((limits->>'maxCountRequests')::integer > 0, false) then return null; end if;
@@ -283,7 +296,8 @@ begin
       input_rate := case when input_tokens > 272000 then 500 else 250 end;
       output_rate := case when input_tokens > 272000 then 750 else 500 end;
     elsif request_model = 'gpt-6.1-sol' and request_operation = any(array[
-        'creator_script_build_script_generation','creator_script_build_script_repair']) then
+        'creator_script_build_script_generation','creator_script_build_script_repair',
+        'creator_script_build_final_semantic_review']) then
       input_rate := case when input_tokens > 272000 then 10000 else 5000 end;
       output_rate := case when input_tokens > 272000 then 15000 else 10000 end;
     else return null;
