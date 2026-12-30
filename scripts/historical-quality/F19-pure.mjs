@@ -1,0 +1,18 @@
+import assert from 'node:assert/strict';
+import {selectHistoricallyCompatibleContinuation as select, mergeCreatorScriptBuildSectionContinuation as merge, creatorScriptBuildSectionContinuationIntroducesLocalRepetition as repetition, validateCreatorScriptBuildGeneratedSectionLength as length,createCreatorScriptBuildSectionContinuationBand as band} from '../../lib/creator/creatorHistoricalQualityCore.ts';
+const words=(n,p='word')=>Array.from({length:n},(_,i)=>p+(i+1)).join(' ');
+const budget={id:'section-3',kind:'body',role:'evidence',centralQuestion:'What does the evidence show?',progression:'mechanism to evidence',ownershipBoundary:{usage:'control_only_never_narrate',owns:['grounded_demonstration'],excludes:[]},minimumWords:285,targetWords:317,maximumWords:349};
+const prev={heading:'Evidence',text:words(281),claimIds:['claim-1']};const orig=structuredClone(prev);
+assert.deepEqual(band(length({value:prev,budget})),{minimumWords:36,maximumWords:68});
+const seg={text:words(36,'continuation')+'.',claimIds:['claim-2']};
+const merged=merge(prev,seg);
+assert.equal(length({value:merged,budget}).wordCount,317);
+assert.equal(merged.text.startsWith(prev.text),true);
+assert.deepEqual(prev,orig);
+const accepted=select({previous:prev,continuation:{segments:[seg]},budget,permittedClaimIds:['claim-1','claim-2']});
+assert.equal(accepted.accepted,true);assert.deepEqual(accepted.value.claimIds,['claim-1','claim-2']);
+assert.equal(select({previous:prev,continuation:{segments:[{text:words(69,'extra')+'.',claimIds:[]}]},budget,permittedClaimIds:['claim-1']}).accepted,false);
+assert.equal(select({previous:prev,continuation:{segments:[{...seg,claimIds:['foreign']}]},budget,permittedClaimIds:['claim-1','claim-2']}).reason,'claim_outside_authority');
+assert.equal(repetition({previous:{text:'This tension shows why status can migrate outside paid work.'},continuation:{text:'This tension shows why status can migrate into new scoreboards.'}}),true);
+assert.deepEqual(prev,orig);
+console.log('F19_PURE_DETERMINISTIC_CONTINUATION_CANDIDATE_PASS; 281+36=317; overlimit and foreign claims rejected; no retry runner or provider');

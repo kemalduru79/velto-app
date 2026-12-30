@@ -1,3 +1,4 @@
+import {prepareHistoricalThemePlan,buildHistoricalThemeAdmission,HISTORICAL_THEME_POLICY_VERSION} from "./creatorHistoricalThemeAdmission.ts";
 import { createHash } from "node:crypto";
 import {
   assertCreatorScriptMatchesSectionPlan,
@@ -282,6 +283,8 @@ export function createCreatorScriptBuildScriptGenerationInput(input: {
     : prepareCreatorLongFormSectionPlanForAvailableEvidence({context:editorialContext,plan:baseSectionPlan,sectionNative});
   const sectionPlan=prepared.plan;
   const longFormEvidenceReadiness=prepared.finalReadiness;
+  if (!reviewed && prepareHistoricalThemePlan({snapshot:input.snapshot,standardPlan:sectionPlan,sectionNative}).active)
+    throw new CreatorScriptBuildGenerationContextError({category:"AUTHORITY",code:"HISTORICAL_THEME_EDITORIAL_REVIEW_REQUIRED"});
   if (!longFormEvidenceReadiness.eligible) {
     throw new CreatorScriptBuildGenerationContextError({
       category: "GROUNDING",
@@ -298,10 +301,13 @@ export function createCreatorScriptBuildScriptGenerationInput(input: {
       },
     });
   }
-  const sectionClaimRouting = scienceDocumentary
+  const themed=input.snapshot.contractVersions.creatorHistoricalThemePolicy===HISTORICAL_THEME_POLICY_VERSION && reviewed && !reviewed.decision.storyStructure && sectionPlan.some(s=>s.ownershipBoundary.owns.some(t=>t.startsWith("approved_theme:")));
+  const historical=themed ? buildHistoricalThemeAdmission({context:editorialContext,plan:sectionPlan,permittedClaimIds:input.authority.permittedClaimIds,sectionNative}) : undefined;
+  if(historical&&!historical.eligible)throw new CreatorScriptBuildGenerationContextError({category:"GROUNDING",code:"HISTORICAL_THEME_SECTION_EVIDENCE_BLOCKED",diagnostics:{reasonCodes:historical.reasons.join(",").slice(0,500)}});
+  const sectionClaimRouting = historical ? historical.sectionClaimRouting : scienceDocumentary
     ? createCreatorScriptSectionClaimRouting({ context: editorialContext, plan: sectionPlan })
     : undefined;
-  const sectionEvidenceAuthorities = sectionClaimRouting
+  const sectionEvidenceAuthorities = historical ? historical.sectionEvidenceAuthorities : sectionClaimRouting
     ? createCreatorScriptBuildSectionEvidenceAuthorities({
         context: editorialContext,
         sectionPlan,
@@ -329,7 +335,7 @@ export function createCreatorScriptBuildScriptGenerationInput(input: {
     ...(sectionClaimRouting ? { sectionClaimRouting } : {}),
     ...(sectionEvidenceAuthorities ? { sectionEvidenceAuthorities } : {}),
     editorialContext,
-    permittedClaimIds: editorialContext.claims.map(c=>c.claimId),
+    permittedClaimIds: editorialContext.claims.filter(c=>!historical||input.authority.permittedClaimIds.includes(c.claimId)).map(c=>c.claimId),
     ...(reviewed ? {editorialReviewDecision:reviewed.decision} : {}),
   });
 }

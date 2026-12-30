@@ -1,3 +1,5 @@
+import {HISTORICAL_THEME_POLICY_VERSION} from "./creatorHistoricalThemeAdmission.ts";
+import {creatorScriptAdditiveExpansionIntroducesLocalRepetition,selectHistoricallyCompatibleContinuation} from "./creatorHistoricalQualityCore.ts";
 import { CREATOR_SCRIPT_BUILD_REPAIR_PROVIDER_POLICY_VERSION } from "./creatorScriptBuildRepairProviderPolicy.ts";
 import { createHash } from "node:crypto";
 import {
@@ -137,6 +139,7 @@ export type CreatorScriptBuildScriptRepairInput = Readonly<{
   expansionTargets: readonly CreatorScriptExpansionTarget[];
   permittedClaimIds: readonly string[];
   narrationCritiqueVersion?: typeof CREATOR_SCRIPT_NARRATION_CRITIQUE_VERSION;
+  historicalThemePolicyVersion?: typeof HISTORICAL_THEME_POLICY_VERSION;
   sectionClaimRouting?: readonly CreatorScriptSectionClaimRouting[];
   sectionEvidenceAuthorities?: readonly CreatorScriptBuildSectionEvidenceAuthority[];
   creatorAuthority: Readonly<{
@@ -309,6 +312,7 @@ export function createCreatorScriptBuildScriptRepairInput(input: {
   sectionPlan: readonly CreatorScriptSectionBudget[];
   report: CreatorScriptAcceptanceReport;
   attempt: 1 | 2;
+  verifiedGenerationInput?: CreatorScriptBuildScriptGenerationInput;
 }): CreatorScriptBuildScriptRepairInput {
   if (!input.report.repairRequired || input.report.blockingViolations.length > 0) {
     throw new Error("CREATOR_SCRIPT_BUILD_REPAIR_NOT_REQUIRED");
@@ -371,19 +375,28 @@ export function createCreatorScriptBuildScriptRepairInput(input: {
   ) {
     throw new Error("CREATOR_SCRIPT_BUILD_REPAIR_TARGETS_REQUIRED");
   }
-  const sectionClaimRouting = input.snapshot.strategy.narrativePolicy === "science_documentary_v1"
+  const themed=input.snapshot.contractVersions.creatorHistoricalThemePolicy===HISTORICAL_THEME_POLICY_VERSION &&
+    input.sectionPlan.some(s=>s.ownershipBoundary.owns.some(t=>t.startsWith("approved_theme:")));
+  const original=themed?input.verifiedGenerationInput:undefined;
+  if(themed&&(!original?.sectionClaimRouting||!original.sectionEvidenceAuthorities||
+      !original.editorialReviewDecision||!equalCanonical(original.sectionPlan,input.sectionPlan)||
+      original.strategyFingerprint!==input.snapshot.strategyFingerprint||
+      !equalCanonical(original.editorialContext,input.script.grounding.context)))throw Error("HISTORICAL_THEME_ORIGINAL_GENERATION_AUTHORITY_REQUIRED");
+  if(original&&input.script.sections.some(section=>!creatorScriptBuildSectionClaimsFitEvidenceAuthority({authorities:original.sectionEvidenceAuthorities,sectionId:section.id,claimIds:section.claimIds})))
+    throw Error("HISTORICAL_THEME_REPAIR_PRIOR_CLAIM_OUTSIDE_AUTHORITY");
+  const sectionClaimRouting = original?.sectionClaimRouting || (input.snapshot.strategy.narrativePolicy === "science_documentary_v1"
     ? createCreatorScriptSectionClaimRouting({
         context: input.script.grounding.context,
         plan: [...input.sectionPlan],
       })
-    : undefined;
-  const sectionEvidenceAuthorities = sectionClaimRouting
+    : undefined);
+  const sectionEvidenceAuthorities = original?.sectionEvidenceAuthorities || (sectionClaimRouting
     ? createCreatorScriptBuildSectionEvidenceAuthorities({
         context: input.script.grounding.context,
         sectionPlan: input.sectionPlan,
         sectionClaimRouting,
       })
-    : undefined;
+    : undefined);
   return deepFreeze({
     version: "0.19E3B-script-repair-request-v2" as const,
     attempt: input.attempt,
@@ -405,9 +418,10 @@ export function createCreatorScriptBuildScriptRepairInput(input: {
     })),
     replacementTargets,
     expansionTargets,
-    permittedClaimIds: input.script.grounding.context.claims
+    permittedClaimIds: original ? [...original.permittedClaimIds].toSorted() : input.script.grounding.context.claims
       .map((claim) => claim.claimId)
       .toSorted(),
+    ...(themed ? {historicalThemePolicyVersion:HISTORICAL_THEME_POLICY_VERSION} : {}),
     ...(creatorScriptUsesNarrationCritique(input.snapshot.contractVersions.creatorScriptNarrationCritique)
       ? { narrationCritiqueVersion: CREATOR_SCRIPT_NARRATION_CRITIQUE_VERSION }
       : {}),
@@ -758,7 +772,37 @@ function assembleAdditiveProposal(input: {
           "CREATOR_SCRIPT_BUILD_REPAIR_ANCHOR_INVALID",
         );
       }
-      const additionalText = clean(proposal.additionalText, 20_000);
+      let additionValue=proposal.additionalText;
+      let additionClaims=proposal.claimIds;
+      if(input.repairInput.historicalThemePolicyVersion===HISTORICAL_THEME_POLICY_VERSION){
+        const authority=input.repairInput.sectionEvidenceAuthorities?.find(a=>a.sectionId===target.sectionId);
+        const budget=input.repairInput.sectionPlan.find(s=>s.id===target.sectionId);
+        if(!authority||!budget||proposal.sectionId!==target.sectionId||
+          !Array.isArray(proposal.segments)||proposal.segments.length<1||proposal.segments.length>12||
+          Object.keys(proposal).sort().join(",")!=="placementAnchorId,sectionId,segments")
+          throw new CreatorScriptBuildRepairError("MODEL_CONTRACT","HISTORICAL_THEME_SEGMENT_CONTRACT_INVALID");
+        const known=new Set(authority.claimIds);
+        const segmenter=new Intl.Segmenter(undefined,{granularity:"sentence"});
+        for(const value of proposal.segments){
+          const segment=record(value);
+          if(!segment||Object.keys(segment).sort().join(",")!=="claimIds,text"||typeof segment.text!=="string"||
+            !segment.text.trim()||Array.from(segmenter.segment(segment.text.trim())).length!==1||
+            !Array.isArray(segment.claimIds)||segment.claimIds.some(id=>typeof id!=="string"||!known.has(id)))
+            throw new CreatorScriptBuildRepairError("GROUNDING","HISTORICAL_THEME_SEGMENT_INVALID_OR_OUTSIDE_AUTHORITY");
+        }
+        const before=countCreatorScriptWords(currentSection.text);
+        if(before!==target.currentWords)throw new CreatorScriptBuildRepairError("SCRIPT_POLICY","HISTORICAL_THEME_ADDITION_STALE");
+        const bounded=selectHistoricallyCompatibleContinuation({
+          previous:currentSection,continuation:{segments:proposal.segments},
+          budget:{...budget,minimumWords:before+1,targetWords:before+Math.min(target.requestedGainWords,target.maxAdditionalWords),maximumWords:before+target.maxAdditionalWords},
+          permittedClaimIds:authority.claimIds,
+        });
+        if(!bounded.accepted||!bounded.value||typeof bounded.value.text!=="string"||!bounded.value.text.startsWith(currentSection.text))
+          throw new CreatorScriptBuildRepairError("SCRIPT_POLICY","HISTORICAL_THEME_SEGMENT_PREFIX_REJECTED");
+        additionValue=bounded.value.text.slice(currentSection.text.length).trim();
+        additionClaims=[...new Set(proposal.segments.slice(0,bounded.retainedSegmentCount).flatMap(value=>(record(value)!.claimIds as string[])))];
+      }
+      const additionalText = clean(additionValue, 20_000);
       const additionWords = countCreatorScriptWords(additionalText);
       if (additionWords <= 0 || additionWords > target.maxAdditionalWords) {
         throw new CreatorScriptBuildRepairError(
@@ -766,13 +810,16 @@ function assembleAdditiveProposal(input: {
           "CREATOR_SCRIPT_BUILD_REPAIR_WRONG_DIRECTION",
         );
       }
+      if(input.repairInput.historicalThemePolicyVersion===HISTORICAL_THEME_POLICY_VERSION &&
+        creatorScriptAdditiveExpansionIntroducesLocalRepetition({sectionText:currentSection.text,additionalText}))
+        throw new CreatorScriptBuildRepairError("SCRIPT_POLICY","HISTORICAL_THEME_ADDITION_LOCAL_REPETITION");
       const applied = applyCreatorScriptAdditiveExpansion({
         section: currentSection,
         placementAnchorId,
         additionalText,
       });
       const claimIds = assertClaimIdsPermitted(
-        proposal.claimIds,
+        additionClaims,
         allowedClaimIds,
       );
       const sectionClaimRoute = input.repairInput.sectionClaimRouting?.find(
@@ -1363,6 +1410,9 @@ async function runRepairRounds(input: {
 }) {
   let build = input.build;
   let currentScript = input.generation.script;
+  const themed=build.snapshot.contractVersions.creatorHistoricalThemePolicy===HISTORICAL_THEME_POLICY_VERSION &&
+      input.generation.sectionPlan.some(s=>s.ownershipBoundary.owns.some(t=>t.startsWith("approved_theme:")));
+  const verifiedGenerationInput=themed?generationInputFromCheckpoint(build):undefined;
   const evaluateScript = (script: CreatorScript) => evaluate({
     script, sectionPlan: input.generation.sectionPlan, snapshot: build.snapshot,
   });
@@ -1378,6 +1428,7 @@ async function runRepairRounds(input: {
     const roundInput = createCreatorScriptBuildScriptRepairInput({
       snapshot: build.snapshot, script: currentScript,
       sectionPlan: input.generation.sectionPlan, report: currentReport, attempt: round as 1 | 2,
+      ...(verifiedGenerationInput?{verifiedGenerationInput}:{}),
     });
     let assembledScript: CreatorScript;
     if (roundInput.mode === "additive") {

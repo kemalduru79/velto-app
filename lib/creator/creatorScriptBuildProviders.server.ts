@@ -1194,6 +1194,7 @@ export async function executeCreatorScriptBuildScriptGenerationProvider(input: {
   );
 
   if (!input.value.sectionNative) {
+    if(input.value.sectionPlan.some(s=>s.ownershipBoundary.owns.some(t=>t.startsWith("approved_theme:"))))throw Error("HISTORICAL_THEME_SECTION_NATIVE_REQUIRED");
     return await runJson({
       ownerId: input.ownerId,
       projectId: input.projectId,
@@ -1220,7 +1221,8 @@ export async function executeCreatorScriptBuildScriptGenerationProvider(input: {
     const activeSectionEvidenceAuthority = input.value.sectionEvidenceAuthorities?.find(
       (authority) => authority.sectionId === activeSection.id,
     ) || null;
-    if (scienceDocumentary && (!routedAuthority || !activeSectionEvidenceAuthority)) {
+    const scopedAuthority=scienceDocumentary||input.value.sectionEvidenceAuthorities!==undefined;
+    if (scopedAuthority && (!routedAuthority || !activeSectionEvidenceAuthority)) {
       throw new Error(`CREATOR_SCRIPT_BUILD_SECTION_EVIDENCE_AUTHORITY_MISSING:${activeSection.id}`);
     }
     const activeSectionClaimAuthority = routedAuthority && activeSectionEvidenceAuthority
@@ -1232,7 +1234,7 @@ export async function executeCreatorScriptBuildScriptGenerationProvider(input: {
       : routedAuthority;
     const {editorialReviewDecision: _reviewDecision, ...providerInput}=input.value;
     void _reviewDecision;
-    const generationAuthority = scienceDocumentary
+    const generationAuthority = scopedAuthority
       ? (() => {
           const {
             editorialContext: _editorialContext,
@@ -1315,6 +1317,7 @@ function repairSchema(input: CreatorScriptBuildScriptRepairInput) {
     const anchors = input.expansionTargets.flatMap((target) =>
       target.availablePlacementAnchors.map((anchor) => anchor.id)
     );
+    const segmented=input.historicalThemePolicyVersion==="historical-approved-theme-v1";
     return {
       type: "object",
       additionalProperties: false,
@@ -1327,12 +1330,16 @@ function repairSchema(input: CreatorScriptBuildScriptRepairInput) {
           items: {
             type: "object",
             additionalProperties: false,
-            properties: {
+            properties: segmented ? {
+              sectionId: {type:"string",enum:input.expansionTargets.map(t=>t.sectionId)},
+              placementAnchorId: {type:"string",enum:anchors},
+              segments:{type:"array",minItems:1,maxItems:12,items:{type:"object",additionalProperties:false,properties:{text:{type:"string"},claimIds},required:["text","claimIds"]}},
+            } : {
               placementAnchorId: { type: "string", enum: anchors },
               additionalText: { type: "string" },
               claimIds,
             },
-            required: ["placementAnchorId", "additionalText", "claimIds"],
+            required: segmented ? ["sectionId","placementAnchorId","segments"] : ["placementAnchorId", "additionalText", "claimIds"],
           },
         },
       },
@@ -1488,6 +1495,7 @@ export async function executeCreatorScriptBuildScriptRepairProvider(input: {
       "Preserve all untargeted text and all server-owned script metadata.",
       "Use only permitted grounded claim IDs. Do not invent evidence, facts, studies, examples, anecdotes, or authority.",
       "For additive mode, return only the requested additions at supplied placement anchors. For replacement mode, return only the single requested section with the exact server-supplied sectionId.",
+      ...(value.mode === "additive" && value.historicalThemePolicyVersion === "historical-approved-theme-v1" ? ["Preserve each original section and its existing claim bindings. Return ordered atomic segments, each exactly one complete sentence with only its own sentence-local permitted claim IDs, at the exact target section and anchor. Do not repeat the opening words of an existing or earlier proposed sentence. Respect the active section evidence and remaining word budget. The server may retain only a safe prefix; omitted segments grant no authority."] : []),
       lengthInstructions,
       "Return strict JSON only.",
     ].join(" "),

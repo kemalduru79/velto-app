@@ -336,6 +336,34 @@ const STEP207_WS_SECURITY_FILE_HASHES = Object.freeze({
   "package-lock.json": Object.freeze(["2c5c6e05cf93f4553a03bea0cb3e3423b05c44016cf2dca955e89903e52e88ff"]),
   "export-service/package-lock.json": Object.freeze(["f93238cabb52f2856b40de54d820a28db806e700a6e927769a350ccc54a0f195", "78f8a27d1bce69caf9cfd4dc890f06a1eff9688fcb1088b4f8ea551049c931b2"]),
 });
+// Exact candidate historical quality restoration hashes; existing admissions preserved.
+const HISTORICAL_QUALITY_RECOVERY_FILE_HASHES = Object.freeze({
+  "lib/creator/creatorHistoricalQualityCore.ts": "7c36049357abec6062837cb5144e271d2d09a728d8ecbdbda963a623083550d8",
+  "lib/creator/creatorHistoricalThemeAdmission.ts": "4f10e811437e1d90b2292ca29150ccc5dcfd1cc7bd99f4ea3771e509f2d75881",
+  "lib/creator/creatorScriptBuildEditorialReview.ts": "ee85c5565790b5227cac30e2a1d337e3365d3eeb6cddcfec9f62075546a91812",
+  "lib/creator/creatorScriptBuildScriptGenerationCoordinator.ts": "4a7dea01c952cd25cdc1ea0c5ae2faae538143773294a674a4591693e0480364",
+  "lib/creator/creatorScriptBuildScriptRepairCoordinator.ts": "7b466ba85e2ef9499c33cfb75e863c9df0d4eeaa08ede26d05460672b2a6b18a",
+  "lib/creator/creatorScriptBuildProviders.server.ts": "93e054bcefc7a30c3f73b218287099057c5598ee6ad337be22bbc99e31f449d4",
+  "lib/creator/creatorScriptBuildSnapshot.server.ts": "50fbdc99081f6c12205c02527fe2008d3cd047ef023b4a60a296f56cd31b2a01",
+  "scripts/historical-quality/F11.mjs": "3c06cb42d03fbf160ce0d731f39582556dc37a35bf301040ff218db55f69ce75",
+  "scripts/historical-quality/F13.mjs": "acfc845961c7f9501166ff1334c6d7d06268c905c455077e1cb49a4c51db7000",
+  "scripts/historical-quality/F19-pure.mjs": "7f40fefa3e76ac92053af44ec44060f7ab1a840dc501efdc05630322866e1bea",
+  "scripts/historical-quality/F7.mjs": "1481c56cc7760dc638f70458cfb1c6660be18eb46c7f4427577376af249fe73e",
+  "scripts/historical-quality/snapshot-activation.mjs": "57fcd82e4334705853a4690946ff31bf25059b38fb666ec229f6916cb1d6edf0",
+  "scripts/historical-quality/step211-theme-admission-positive.mjs": "73505e737d916f2d24b58ff8fc1e5d5b91c854e4784397612b3b7d9d0921463a",
+  "scripts/historical-quality/step211-theme-admission.mjs": "c9e6faa3892115337d66d74499744792ff8a996ea34dada3af5ad846c8c3c24e",
+  "scripts/historical-quality/step212-f20-pure.mjs": "57806401499690df810c3d200aee508c16c7cdf90f611a3798b0e6bd40dc678c",
+  "scripts/historical-quality/step212-legacy-parity.mjs": "2c9dd48533317c89662706daeebc80357c7b39f40e1b9555637f9e2003fab922",
+  "scripts/historical-quality/step212-preview.mjs": "a5e022bd8b90b991d1f0723b6eb6e5feda4b63432e9598ae9c5f66d6a758ce6d",
+  "scripts/historical-quality/step212-provider-probe.mjs": "d426770889f18c88fe9f3a69dce772da29e056288596d34fc875253ec13ec7b2",
+  "scripts/historical-quality/step212-repair-authority.mjs": "13924346a4e703bb50412e9d0677d6dff4e60b361004a1c9733520f451bde136",
+  "scripts/historical-quality/step212-repair-provider-probe.mjs": "4ca49041f255bbd278f21407f70a94b054d9efc3483fb2087d3217bb621d965f",
+  "scripts/historical-quality/step213-segment-claims.mjs": "f414a4bab57cd3777255ccc8fd4176cef8cb7ea9bddd6818dd2fd1371b74c909",
+  "scripts/historical-quality/step213-segment-provider-probe.mjs": "c1295324bc2c21f88296cccf55eef11c3d7cbb3c81ecb75bb6e16d83edf2465b",
+  "scripts/historical-quality/step213-segments.mjs": "dd4687b74e50dc6dacb6cf6c0158008bcee891cfe3fd4a57446a57dc67874f25",
+  "scripts/creator-historical-quality-recovery-test.mjs": "60176474ac9412e4345a4803ee47d89e5398f78e241857cb9c794e18417d8222",
+  "scripts/stage-0-8a-critical-regression.mjs": "67b35d48b2a3617cc833ec3947a5c3371f25aa0ac257a2cbcc131000419abfa1"
+});
 // Original 11 gate-only paths, unchanged. All extraction/safety/reconciliation
 // additions are exact content pins above, never new prefixes or exemptions.
 export const GATE_FILES = Object.freeze([
@@ -414,12 +442,13 @@ export function unreviewedWorkspacePaths(paths, allowed, prefixes = [], options 
     const candidateHistoricalPreservation = CANONICAL_HISTORICAL_PRESERVATION_FILE_HASHES[file];
     const candidateStep204TypeOnlyGate = STEP204_TYPE_ONLY_GATE_HASHES[file];
     const candidateStep207WsSecurity = STEP207_WS_SECURITY_FILE_HASHES[file];
-    if (expected || reviewedReplacement || reviewedEvidenceRecovery || reviewedClaimGrounding || reviewedLegacyDraftRecovery || reviewedRequiredSourcePassages || reviewedRequiredSourceBuild || reviewedM2ClaimOrigin || reviewedM2SourceIdentity || reviewedM2PrefreezeGrounding || reviewedM2EditorialCapacity || reviewedM2EditorialRequiredSupport || reviewedM2SourceBoundEvidence || reviewedM2ScientificV2Offline || reviewedM2ScientificSupervisor || reviewedM2DependencyRemediation || reviewedM2HtmlCaptureV2 || reviewedExpandedSprint || reviewedFocusedClosure || reviewedCap12 || reviewedToolingRemediation || candidateCap24R3 || candidateBudgetClosure || candidateEconomicActivation || candidateCanonicalRegression || candidateR4Reconciliation || candidateHistoricalPreservation || candidateStep204TypeOnlyGate || candidateStep207WsSecurity) {
+    const historicalQualityRecovery = HISTORICAL_QUALITY_RECOVERY_FILE_HASHES[file];
+    if (historicalQualityRecovery || expected || reviewedReplacement || reviewedEvidenceRecovery || reviewedClaimGrounding || reviewedLegacyDraftRecovery || reviewedRequiredSourcePassages || reviewedRequiredSourceBuild || reviewedM2ClaimOrigin || reviewedM2SourceIdentity || reviewedM2PrefreezeGrounding || reviewedM2EditorialCapacity || reviewedM2EditorialRequiredSupport || reviewedM2SourceBoundEvidence || reviewedM2ScientificV2Offline || reviewedM2ScientificSupervisor || reviewedM2DependencyRemediation || reviewedM2HtmlCaptureV2 || reviewedExpandedSprint || reviewedFocusedClosure || reviewedCap12 || reviewedToolingRemediation || candidateCap24R3 || candidateBudgetClosure || candidateEconomicActivation || candidateCanonicalRegression || candidateR4Reconciliation || candidateHistoricalPreservation || candidateStep204TypeOnlyGate || candidateStep207WsSecurity) {
       try {
         const target = path.join(root, file);
         if (!fs.lstatSync(target).isFile() || !fs.realpathSync(target).startsWith(root + path.sep)) return true;
         const workingHash = createHash("sha256").update(fs.readFileSync(target)).digest("hex");
-        if (workingHash !== expected && workingHash !== reviewedReplacement &&
+        if (workingHash !== historicalQualityRecovery && workingHash !== expected && workingHash !== reviewedReplacement &&
             workingHash !== reviewedEvidenceRecovery && workingHash !== reviewedClaimGrounding &&
             workingHash !== reviewedLegacyDraftRecovery &&
             workingHash !== reviewedRequiredSourcePassages &&

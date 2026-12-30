@@ -1,3 +1,6 @@
+import {prepareHistoricalThemePlan,buildHistoricalThemeAdmission,HISTORICAL_THEME_POLICY_VERSION} from "./creatorHistoricalThemeAdmission.ts";
+import {getCreatorScriptDurationContract,shouldUseCreatorScriptSectionNativeGeneration} from "./creatorScript.ts";
+import type {CreatorLongFormEvidenceReadinessReason} from "../research/creatorLongFormEvidenceReadiness.ts";
 import {prepareCreatorEditorialReviewContext} from "./creatorScriptEditorialReviewContext.ts";
 import { createHash } from "node:crypto";
 import { canonicalCreatorScriptBuildJson, type CreatorScriptBuildJson, type CreatorScriptBuildRecord, type CreatorScriptBuildSnapshot } from "./creatorScriptBuild.ts";
@@ -91,7 +94,7 @@ type BuildEditorialReviewInput = {
 export const CREATOR_BUILD_EDITORIAL_REVIEW_VERSION = "creator-editorial-review-v2";
 
 function prepareBuildEditorialReview(input: BuildEditorialReviewInput) {
-    return prepareCreatorEditorialReviewContext({
+    const prepared = prepareCreatorEditorialReviewContext({
         creatorProfile: input.snapshot.creatorProfile,
         language: input.snapshot.language,
         requestedDurationSeconds: input.snapshot.requestedDurationSeconds,
@@ -99,6 +102,17 @@ function prepareBuildEditorialReview(input: BuildEditorialReviewInput) {
         graph: input.authority.graph,
         sourceAssessments: input.authority.sourceAssessments,
     });
+    const sectionNative=shouldUseCreatorScriptSectionNativeGeneration(getCreatorScriptDurationContract({targetDurationSec:input.snapshot.requestedDurationSeconds,language:input.snapshot.language,actualWordCount:0}).targetWordCount);
+    const themed=prepareHistoricalThemePlan({snapshot:input.snapshot,standardPlan:prepared.standardPlan,sectionNative});
+    if(!themed.active)return prepared;
+    if(!prepared.standardReadiness.eligible)return {...prepared,standardPlan:[...themed.plan]};
+    const scoped=buildHistoricalThemeAdmission({context:prepared.context,plan:themed.plan,permittedClaimIds:input.authority.permittedClaimIds,sectionNative});
+    const reasons:CreatorLongFormEvidenceReadinessReason[]=scoped.reasons.map(r=>
+        r.includes("DEMONSTRATION_CAPABILITY")?"missing_grounded_demonstration_capability":
+        r.includes("UNCERTAINTY_CAPABILITY")?"missing_uncertainty_capability":
+        r.includes("COUNTERVIEW_CAPABILITY")?"missing_counterview_capability":"insufficient_factual_foundation");
+    return {...prepared,standardPlan:[...themed.plan],
+        standardReadiness:{...prepared.standardReadiness,eligible:scoped.eligible,reasonCodes:[...new Set(reasons)]}};
 }
 
 function buildEditorialReviewFingerprint(
@@ -280,5 +294,9 @@ export function applyBuildEditorialReview(input: {
         throw Error("CREATOR_EDITORIAL_REVIEW_EVIDENCE_BLOCKED");
     const sectionPlan=d.storyStructure?view.fictionPlan:view.standardPlan;
     if(!sectionPlan)throw Error("CREATOR_EDITORIAL_REVIEW_PLAN_REQUIRED");
+    if(input.snapshot.contractVersions.creatorHistoricalThemePolicy===HISTORICAL_THEME_POLICY_VERSION&&!d.storyStructure&&sectionPlan.some(s=>s.ownershipBoundary.owns.some(t=>t.startsWith("approved_theme:")))){
+        const scoped=buildHistoricalThemeAdmission({context,plan:sectionPlan,permittedClaimIds:input.authority.permittedClaimIds,sectionNative:true});
+        if(!scoped.eligible||!view.standardReadiness.eligible)throw Error("HISTORICAL_THEME_REVIEW_EVIDENCE_BLOCKED");
+    }
     return { context, decision: structuredClone(d), sectionPlan:structuredClone(sectionPlan) };
 }

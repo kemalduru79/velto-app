@@ -4,7 +4,9 @@ import {
   type CreatorScriptBuildSnapshot,
 } from "./creatorScriptBuild.ts";
 import { parseCreatorProfile } from "./creatorProfile.ts";
-import { CREATOR_SCRIPT_NARRATION_CRITIQUE_VERSION } from "./creatorScript.ts";
+import { CREATOR_SCRIPT_NARRATION_CRITIQUE_VERSION, getCreatorScriptDurationContract, shouldUseCreatorScriptSectionNativeGeneration } from "./creatorScript.ts";
+import { HISTORICAL_THEME_POLICY_VERSION } from "./creatorHistoricalThemeAdmission.ts";
+import { extractCreatorScriptApprovedThemeSequence } from "./creatorHistoricalQualityCore.ts";
 import { resolveCreatorMarketEvidenceSubject } from "./marketEvidenceSubject.ts";
 import { createCreatorResearchIntentFromBrief } from "../research/creatorResearchIntent.ts";
 import {
@@ -264,12 +266,25 @@ export async function createCreatorScriptBuildSnapshotFromProject(input: {
     videoIdeas: direction.alternatives,
   });
   const creatorProfile = parseCreatorProfile(profileSnapshot);
+  const duration = requestedDurationSeconds(state.brief.durationSec);
+  const approvedStrategy = {
+    selectedDirection: direction.selected,
+    selectedHook,
+    mentorAnalysis: mentorResult,
+  };
+  // Pin this policy only in fresh, eligible standard long-form snapshots.
+  // The final evidence-dependent plan must still match the approved theme count.
+  const applyHistoricalThemePolicy = !state.brief.narrativePolicy &&
+    shouldUseCreatorScriptSectionNativeGeneration(getCreatorScriptDurationContract({
+      targetDurationSec: duration, language: state.brief.language, actualWordCount: 0,
+    }).targetWordCount) &&
+    extractCreatorScriptApprovedThemeSequence(approvedStrategy).length >= 2;
   const snapshot = createCreatorScriptBuildSnapshot({
     projectId,
     expectedProjectRevision: projectRevision,
     strategyFingerprint,
     language: state.brief.language,
-    requestedDurationSeconds: requestedDurationSeconds(state.brief.durationSec),
+    requestedDurationSeconds: duration,
     strategy: {
       topic: requiredText(
         state.brief.topic,
@@ -294,14 +309,12 @@ export async function createCreatorScriptBuildSnapshotFromProject(input: {
       ),
       selectedDirectionId,
       selectedHook,
-      approvedStrategy: {
-        selectedDirection: direction.selected,
-        selectedHook,
-        mentorAnalysis: mentorResult,
-      },
+      approvedStrategy,
     },
     creatorProfile: creatorProfile as unknown as Record<string, unknown>,
-    contractVersions: CREATOR_SCRIPT_BUILD_CONTRACT_VERSIONS,
+    contractVersions: applyHistoricalThemePolicy
+      ? { ...CREATOR_SCRIPT_BUILD_CONTRACT_VERSIONS, creatorHistoricalThemePolicy: HISTORICAL_THEME_POLICY_VERSION }
+      : CREATOR_SCRIPT_BUILD_CONTRACT_VERSIONS,
   });
   return { project, snapshot };
 }

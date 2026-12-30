@@ -125,6 +125,7 @@ const tests = [
   "scripts/scientific-runtime-v2-test.mjs",
   "scripts/creator-pr45-scientific-runtime-integrity-test.mjs",
   "scripts/stage-0-20g-controlled-long-form-acceptance-test.mjs",
+  "scripts/creator-historical-quality-recovery-test.mjs",
 ];
 
 for (const test of tests) {
