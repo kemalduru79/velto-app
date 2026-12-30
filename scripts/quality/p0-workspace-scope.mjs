@@ -329,6 +329,10 @@ const STEP204_TYPE_ONLY_GATE_HASHES = Object.freeze({
 });
 // Isolated ws 8.23.4 security candidate; retain exact prior release inputs.
 const STEP207_WS_SECURITY_FILE_HASHES = Object.freeze({
+  "scripts/stage-0-6-smart-asset-reuse-smoke-test.mjs": Object.freeze(["4e669845acb651ef7fbe1e98fda3330704ee3f8135b2ebc0a32cfa87efcedcfa"]),
+  "scripts/stage-0-8f-a-health-observability-test.mjs": Object.freeze(["4366e21414c48aa6dd59b6d19f1874fa4758e56e646eca459eba92f307e2c39c"]),
+  "scripts/stage-0-8f-b-recovery-operator-test.mjs": Object.freeze(["ca19026dcaef4198c6c536357054326cafb006b54e371c305cfd81aa5b5505ad"]),
+  "scripts/stage-0-8g-architecture-closure-test.mjs": Object.freeze(["b5b22679a6196123df409da6e537430337bdd0a72f2851a9bbd0f4ff6ff0c5bb"]),
   "package-lock.json": Object.freeze(["2c5c6e05cf93f4553a03bea0cb3e3423b05c44016cf2dca955e89903e52e88ff"]),
   "export-service/package-lock.json": Object.freeze(["f93238cabb52f2856b40de54d820a28db806e700a6e927769a350ccc54a0f195", "78f8a27d1bce69caf9cfd4dc890f06a1eff9688fcb1088b4f8ea551049c931b2"]),
 });

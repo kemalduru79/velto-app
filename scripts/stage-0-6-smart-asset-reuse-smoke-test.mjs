@@ -81,7 +81,7 @@ const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 function matchesReviewedManifest(bytes, lockBytes = packageLockBytes) {
   const digest = sha256(bytes);
   if (digest === reviewedRequiredSourcePackageSha) return true;
-  if (digest === reviewedToolingPackageSha) return sha256(lockBytes) === reviewedToolingLockSha;
+  if (digest === reviewedToolingPackageSha) return [reviewedToolingLockSha, "2c5c6e05cf93f4553a03bea0cb3e3423b05c44016cf2dca955e89903e52e88ff"].includes(sha256(lockBytes));
   if (digest !== reviewedScientificV2PackageSha) return false;
   const offset = bytes.indexOf(reviewedScientificV2Command);
   if (offset === -1) return false;
