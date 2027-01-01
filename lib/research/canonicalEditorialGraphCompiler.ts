@@ -98,6 +98,37 @@ function sameSelection(
     left.contextNote === right.contextNote;
 }
 
+/** Validate only evidence selection invariants, before claim-origin adjudication. */
+export function findExactEditorialEvidenceSelectionViolation(input: {
+  proposal: EditorialProposalV2;
+  sources: readonly Pick<ResearchSource, "sourceId">[];
+  spanCatalog: readonly Pick<CanonicalEditorialEvidenceSpan, "sourceId" | "spanId">[];
+}) {
+  const { items } = normalizeEditorialProposalV2(input.proposal);
+  const sources = new Set(input.sources.map(source => source.sourceId));
+  const spans = new Map(input.spanCatalog.map(span => [span.spanId, span.sourceId]));
+  for (const [itemIndex, item] of items.entries()) {
+    const seen = new Map<string, EditorialProposalV2EvidenceSelection>();
+    for (const selection of item.evidenceSelections) {
+      if (!sources.has(selection.sourceId)) {
+        return { itemIndex, reason: "SOURCE_NOT_FOUND" as const };
+      }
+      if (!spans.has(selection.spanId)) {
+        return { itemIndex, reason: "SPAN_NOT_FOUND" as const };
+      }
+      if (spans.get(selection.spanId) !== selection.sourceId) {
+        return { itemIndex, reason: "SPAN_SOURCE_MISMATCH" as const };
+      }
+      const previous = seen.get(selection.spanId);
+      if (previous && !sameSelection(previous, selection)) {
+        return { itemIndex, reason: "EVIDENCE_SELECTION_CONFLICT" as const };
+      }
+      seen.set(selection.spanId, selection);
+    }
+  }
+  return null;
+}
+
 /**
  * Compiles semantic proposal material into the existing canonical graph shape.
  * Canonical IDs and relationships are server-owned: proposal order, random

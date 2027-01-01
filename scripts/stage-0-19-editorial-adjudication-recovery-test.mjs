@@ -11,6 +11,8 @@ import * as sourceAssessment from "../lib/research/sourceAssessment.ts";
 import { canonicalResearchUrl } from "../lib/research/orchestratedResearch.ts";
 import * as editorialGrounding from "../lib/creator/creatorScriptBuildEditorialGrounding.ts";
 import * as editorialProposal from "../lib/research/editorialProposalV2.ts";
+import * as editorialCompiler from "../lib/research/canonicalEditorialGraphCompiler.ts";
+import { createEditorialEvidenceSpanCatalog } from "../lib/research/editorialEvidenceSpanCatalog.ts";
 import { reconcileClaimPropositionAuthorities } from "../lib/research/claimPropositionAuthority.ts";
 import { createCreatorScriptBuildEditorialRecoveryContext } from "../lib/creator/creatorScriptBuildEditorialAdjudicationRecovery.ts";
 import { runCreatorScriptBuildResearchEditorialCoordinator as run, CreatorScriptBuildCoordinatorBlockedError, CreatorScriptBuildStageExecutionError } from "../lib/creator/creatorScriptBuildResearchEditorialCoordinator.ts";
@@ -34,12 +36,58 @@ vm.runInNewContext(ts.transpileModule(fs.readFileSync("lib/creator/creatorScript
   if (name === "../research/orchestratedResearch.ts") return { canonicalResearchUrl };
   if (name === "./creatorScriptBuildEditorialGrounding.ts") return editorialGrounding;
   if (name === "../research/editorialProposalV2.ts") return editorialProposal;
+  if (name === "../research/canonicalEditorialGraphCompiler.ts") return editorialCompiler;
   return {};
 }});
 const emptyOrigin = {attributedEntity:null,referencedWork:null};
 const claim = Object.freeze({ text:"Memory contributes to identity.",claimType:"FACT",propositionKind:"world_state",origin:emptyOrigin });
 const adjudication = (kind, origin=emptyOrigin) => ({claims:[{claimId:"proposal-item-1",propositionKind:kind,origin}]});
 const children = repository => [...repository.operations.values()].filter(o => o.operationType === "creator_editorial_adjudication_attempt");
+for (const [label, path] of [["Step226", process.env.VELTO_FROZEN_STEP226], ["Step229", process.env.VELTO_FROZEN_STEP229]]) {
+  if (!path) continue;
+  test(`${label} frozen normalized proposal is blocked before any adjudication reservation or dispatch`, async () => {
+    const frozen = JSON.parse(fs.readFileSync(path, "utf8"));
+    const research = frozen.creator_research_orchestration_v2.result;
+    const candidateSpans = createEditorialEvidenceSpanCatalog(research.sources, research.requiredOriginalSources).spans;
+    const proposal = frozen.creator_editorial_proposal_attempt.outcome;
+    let adjudicationClaims = 0, reservations = 0, calls = 0;
+    await assert.rejects(exports.executeCreatorScriptBuildEditorialProposalProvider({
+      ownerId, projectId,
+      value: {topic: "frozen", sources: research.sources, candidateSpans},
+      recovery: {runStep: async step => {
+        if (step.kind === "proposal") return proposal;
+        adjudicationClaims++;
+        reservations++;
+        throw Error("unexpected adjudication reservation boundary");
+      }},
+      runJson: async () => {calls++; throw Error("unexpected provider dispatch");},
+    }), e => e.code === "CREATOR_SCRIPT_BUILD_EDITORIAL_PROPOSAL_INVALID" &&
+      e.diagnostics.reason === "EVIDENCE_SELECTION_CONFLICT" &&
+      e.diagnostics.proposalItemIndex === (label === "Step226" ? 0 : 1));
+    assert.deepEqual([adjudicationClaims, reservations, calls], [0, 0, 0]);
+    for (const items of [proposal.items, frozen.creator_editorial_proposal_v2.proposal.items]) {
+      assert.throws(() => editorialCompiler.compileCanonicalEditorialGraph({
+        proposal: {items}, sources: research.sources, spanCatalog: candidateSpans, requireExactSource: true,
+      }), /CANONICAL_EDITORIAL_EVIDENCE_SELECTION_CONFLICT/u);
+    }
+  });
+}
+
+test("exact evidence precheck agrees on identity without discarding context or stance", () => {
+  const sources = [{sourceId:"source-a"}, {sourceId:"source-b"}];
+  const spanCatalog = [{spanId:"span-a",sourceId:"source-a"},{spanId:"span-b",sourceId:"source-b"}];
+  const a = {spanId:"span-a",sourceId:"source-a",stance:"supports",contextNote:"exact context"};
+  const b = {spanId:"span-b",sourceId:"source-b",stance:"contextualizes",contextNote:null};
+  const check = (...evidenceSelections) => editorialCompiler.findExactEditorialEvidenceSelectionViolation({
+    proposal:{items:[{claim,evidenceSelections}]},sources,spanCatalog,
+  })?.reason ?? null;
+  for (const selections of [[a], [a,{...a}], [a,b]]) assert.equal(check(...selections),null);
+  assert.equal(check(a,{...a,contextNote:null}),"EVIDENCE_SELECTION_CONFLICT");
+  assert.equal(check(a,{...a,stance:"contradicts"}),"EVIDENCE_SELECTION_CONFLICT");
+  assert.equal(check({...a,sourceId:"unknown"}),"SOURCE_NOT_FOUND");
+  assert.equal(check({...a,spanId:"unknown"}),"SPAN_NOT_FOUND");
+  assert.equal(check({...a,sourceId:"source-b"}),"SPAN_SOURCE_MISMATCH");
+});
 function setup(options={}) {
   const repository = options.repository || new MemoryRepository(buildRecord(createSnapshot(),{state:"REQUESTED",checkpoints:{}}));
   const requests=[];
@@ -262,6 +310,7 @@ for(const mode of ["success","unknown","sdk-success","sdk-expired"]) test(`edito
       if(name === "./creatorScriptBuildResearchEditorialCoordinator.ts")return {CreatorScriptBuildStageExecutionError};
       if(name === "../research/claimEvidenceGraph.ts")return graph;
       if(name === "../research/editorialProposalV2.ts")return editorialProposal;
+      if(name === "../research/canonicalEditorialGraphCompiler.ts")return editorialCompiler;
       if(name === "./creatorScriptBuildOpenAIBudget.ts")return responsesBudget;
       return {};
     },

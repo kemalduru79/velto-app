@@ -25,6 +25,7 @@ import {
 } from "../economics/index.ts";
 import { ExaResearchSearchProvider } from "../providers/research/exa.server.ts";
 import { classifyResearchSourceDirectness } from "../research/sourceAssessment.ts";
+import { findExactEditorialEvidenceSelectionViolation } from "../research/canonicalEditorialGraphCompiler.ts";
 import type { ResearchSource } from "../research/sourceContract.ts";
 import {
   canonicalResearchUrl,
@@ -886,6 +887,17 @@ export async function executeCreatorScriptBuildEditorialProposalProvider(input: 
     return { items, ...(boundSpans ? { unresolvedTopics } : {}) };
   }) as Record<string, unknown>;
   const items = Array.isArray(proposal.items) ? proposal.items : [];
+  const violation = findExactEditorialEvidenceSelectionViolation({
+    proposal: { items: items as EditorialProposalV2["items"] },
+    sources: selectedValue.sources,
+    spanCatalog: selectedValue.candidateSpans,
+  });
+  if (violation) throw new CreatorScriptBuildStageExecutionError({
+    category: "MODEL_CONTRACT",
+    code: "CREATOR_SCRIPT_BUILD_EDITORIAL_PROPOSAL_INVALID",
+    retryability: "NON_RETRYABLE",
+    diagnostics: { diagnosticStage: "editorial", proposalItemIndex: violation.itemIndex, reason: violation.reason },
+  });
   validateVerifiedProposal({ items: items as EditorialProposalV2["items"] }, selectedValue);
   const initialClaims = items.map((item, index) => {
     const claim = item && typeof item === "object" && !Array.isArray(item)
