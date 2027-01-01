@@ -248,10 +248,13 @@ function tallyUsage(response: Response, prepared: Awaited<ReturnType<typeof prep
 export async function executeBudgetedCreatorScriptBuildResponse(
   input: CreatorScriptBuildOpenAIRequest,
   budget: CreatorScriptBuildResponsesBudget | undefined,
-  send: (body: Request, options: { maxRetries: 0 }) => Promise<Response>,
+  send: (body: Request, options: { maxRetries: 0 }, beforeNetworkDispatch: () => void) => Promise<Response>,
 ) {
   if (!budget) return denied("DURABLE_BUDGET_UNAVAILABLE");
+  const preparationStarted = performance.now();
+  const wallStarted = Date.now();
   const prepared = await prepareRequest(input, budget);
+  const options = { maxRetries: 0 } as const;
   const { identity } = prepared;
   const held = await budget.reserve(identity).catch(() => denied("BUDGET_RESERVATION_UNCONFIRMED", true));
   if (!held) return denied("BUDGET_RESERVATION_DENIED");
@@ -266,14 +269,33 @@ export async function executeBudgetedCreatorScriptBuildResponse(
     }
   };
 
-  if (Date.now() >= Math.min(prepared.certificate.expiresAtMs, held.dispatchBeforeMs)) {
-    await reconcile({ state: "unresolved", providerRequestId: null, reason: "CERTIFICATE_EXPIRED_BEFORE_SEND" });
-    return denied("INPUT_TOKEN_BOUND_EXPIRED_AFTER_RESERVATION", true);
-  }
+  const { issuedAtMs, expiresAtMs } = prepared.certificate;
+  const deadline = Math.min(expiresAtMs, held.dispatchBeforeMs);
+  const expired = new Error("CERTIFICATE_EXPIRED_BEFORE_SEND");
+  const duplicate = new Error("DUPLICATE_PROVIDER_DISPATCH");
+  let lastWall = wallStarted;
+  let attempted = false;
+  const assertCurrent = () => {
+    const wall = Date.now();
+    const upperBound = issuedAtMs + 1 + (performance.now() - preparationStarted);
+    if (wall < lastWall || wall < issuedAtMs || Math.max(wall, upperBound) >= deadline) throw expired;
+    lastWall = wall;
+  };
+  const beforeNetworkDispatch = () => {
+    if (attempted) throw duplicate;
+    assertCurrent();
+    attempted = true;
+  };
   let response: Response;
   try {
-    response = await send(JSON.parse(prepared.body) as Request, { maxRetries: 0 });
-  } catch {
+    const body = JSON.parse(prepared.body) as Request;
+    assertCurrent();
+    response = await send(body, options, beforeNetworkDispatch);
+  } catch (error) {
+    if (error === expired && !attempted) {
+      await reconcile({ state: "unresolved", providerRequestId: null, reason: "CERTIFICATE_EXPIRED_BEFORE_SEND" });
+      return denied("INPUT_TOKEN_BOUND_EXPIRED_AFTER_RESERVATION", true);
+    }
     await reconcile({ state: "unresolved", providerRequestId: null, reason: "DISPATCH_OUTCOME_UNKNOWN" });
     return denied("PROVIDER_DISPATCH_UNRESOLVED", true);
   }

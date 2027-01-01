@@ -145,18 +145,34 @@ async function recordResearchEconomics(input: {
   });
 }
 
-function openAI() {
+function openAI(fetch?: typeof globalThis.fetch) {
   if (!process.env.OPENAI_API_KEY) {
     throw new Error("CREATOR_SCRIPT_BUILD_PROVIDER_NOT_CONFIGURED");
   }
-  return new OpenAI({ apiKey: process.env.OPENAI_API_KEY, baseURL: "https://api.openai.com/v1" });
+  return new OpenAI({ apiKey: process.env.OPENAI_API_KEY, baseURL: "https://api.openai.com/v1", fetch });
 }
 
 async function runOpenAIJson(input: CreatorScriptBuildOpenAIRequest, budget?: CreatorScriptBuildResponsesBudget) {
   let result;
   try {
     result = await executeBudgetedCreatorScriptBuildResponse(input, budget,
-      (body, options) => openAI().responses.create(body, options));
+      async (body, options, beforeNetworkDispatch) => {
+        // The SDK can wrap fetch errors. Preserve the guard's identity
+        // without treating any SDK/network error as a verified non-send.
+        let blocked: unknown;
+        const transport = globalThis.fetch;
+        try {
+          return await openAI((...args) => {
+            const [request, init] = args;
+            const requestOptions = { ...init, redirect: "error" as const };
+            try { beforeNetworkDispatch(); }
+            catch (error) { blocked = error; throw error; }
+            return transport(request, requestOptions);
+          }).responses.create(body, options);
+        } catch (error) {
+          throw blocked ?? error;
+        }
+      });
   } catch (error) {
     if (!(error instanceof CreatorScriptBuildBudgetError)) throw error;
     throw new CreatorScriptBuildStageExecutionError({

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
 import type { OpenAI } from "openai";
 import type { InputTokenCountParams } from "openai/resources/responses/input-tokens";
 import { CREATOR_OPENAI_RESPONSES_MODELS } from "../economics/pricingCatalog.ts";
@@ -7,6 +8,7 @@ export type CreatorResponsesModel = keyof typeof CREATOR_OPENAI_RESPONSES_MODELS
 export type CreatorResponsesRequest = OpenAI.Responses.ResponseCreateParamsNonStreaming;
 export const CREATOR_RESPONSES_API_PROFILE = "openai-responses-standard-global-json-schema-v2";
 export const CREATOR_RESPONSES_CERTIFICATE_MAX_AGE_MS = 60_000;
+const MAX_COUNT_CLOCK_CATCH_UP_MS = 500;
 
 export type CreatorInputCertificationRequest = Readonly<{
   ownerId: string;
@@ -78,6 +80,8 @@ export function createCreatorResponsesInputCertifier(
   count: (body: InputTokenCountParams, options: { maxRetries: 0; timeout: number; fetchOptions: { redirect: "error" } }) =>
     Promise<{ object: string; input_tokens: number }>,
   now = Date.now,
+  monotonicNow = () => performance.now(),
+  wait = (ms: number) => sleep(ms),
 ) {
   return async (input: CreatorInputCertificationRequest): Promise<CreatorInputCertificate> => {
     const body = createCreatorInputCountingRequest(input);
@@ -85,22 +89,38 @@ export function createCreatorResponsesInputCertifier(
     const { ownerId, projectId, buildId, operationType, logicalOperationId, model, requestSha256, apiProfile } = input;
     const admission = { ownerId, projectId, buildId, operationType, logicalOperationId, model,
       requestSha256, countRequestSha256, apiProfile };
+    const admissionStarted = monotonicNow();
     let receipt: CountReceipt | null;
     try { receipt = await ledger.admit(admission); }
     catch { throw new CreatorResponsesCountError("CREATOR_RESPONSES_COUNT_ADMISSION_UNCONFIRMED", "ADMISSION_RPC_OR_RECEIPT_ERROR"); }
-    const observedAt = now();
-    if (!receipt || !Number.isSafeInteger(receipt.issuedAtMs) || !Number.isSafeInteger(receipt.expiresAtMs) ||
-        receipt.issuedAtMs > observedAt || receipt.expiresAtMs <= observedAt ||
+    let observedAt = now();
+    if (!receipt?.countAttemptId || !Number.isSafeInteger(receipt.issuedAtMs) || !Number.isSafeInteger(receipt.expiresAtMs) ||
+        receipt.issuedAtMs <= 0 || receipt.expiresAtMs <= receipt.issuedAtMs || receipt.expiresAtMs <= observedAt ||
         receipt.expiresAtMs - receipt.issuedAtMs > CREATOR_RESPONSES_CERTIFICATE_MAX_AGE_MS) {
-      const future = receipt && Number.isSafeInteger(receipt.issuedAtMs) && receipt.issuedAtMs > observedAt;
-      throw new CreatorResponsesCountError("CREATOR_RESPONSES_COUNT_ADMISSION_UNCONFIRMED",
-        future ? "ADMISSION_FUTURE_CLOCK" : "ADMISSION_DENIED_OR_INVALID",
-        future ? { clockDeltaMs: Math.min(600000, (receipt?.issuedAtMs ?? observedAt) - observedAt) } : {});
+      throw new CreatorResponsesCountError("CREATOR_RESPONSES_COUNT_ADMISSION_UNCONFIRMED", "ADMISSION_DENIED_OR_INVALID");
     }
+    // Charge all elapsed time from before the DB issued this receipt. Waiting
+    // cannot give the provider a fresh lifetime, even if the wall clock lags.
+    const deadline = admissionStarted + receipt.expiresAtMs - receipt.issuedAtMs - 1;
+    const remaining = (wall: number) => Math.floor(Math.min(receipt.expiresAtMs - wall, deadline - monotonicNow()));
+    const lead = receipt.issuedAtMs - observedAt;
+    if (lead > 0) {
+      const failClock = () => new CreatorResponsesCountError("CREATOR_RESPONSES_COUNT_ADMISSION_UNCONFIRMED",
+        "ADMISSION_FUTURE_CLOCK", { clockDeltaMs: Math.min(600000, lead) });
+      if (lead > MAX_COUNT_CLOCK_CATCH_UP_MS || lead >= remaining(observedAt)) throw failClock();
+      const started = monotonicNow();
+      await wait(lead);
+      const elapsed = monotonicNow() - started;
+      observedAt = now();
+      if (elapsed < lead || elapsed > MAX_COUNT_CLOCK_CATCH_UP_MS || observedAt < receipt.issuedAtMs) throw failClock();
+    }
+    const timeout = remaining(observedAt);
+    if (timeout <= 0) throw new CreatorResponsesCountError("CREATOR_RESPONSES_COUNT_ADMISSION_UNCONFIRMED", "ADMISSION_DENIED_OR_INVALID");
+    const expired = () => { const wall = now(); return wall < observedAt || remaining(wall) <= 0; };
     // A committed claim is consumed even if dispatch, the response or certification is uncertain.
     let result: Awaited<ReturnType<typeof count>>;
     try {
-      result = await count(body, { maxRetries: 0, timeout: receipt.expiresAtMs - observedAt,
+      result = await count(body, { maxRetries: 0, timeout,
         fetchOptions: { redirect: "error" } });
     } catch (error) {
       const status = (error as { status?: unknown } | null)?.status;
@@ -112,16 +132,17 @@ export function createCreatorResponsesInputCertifier(
         providerCode: typeof code === "string" && safeCodes.includes(code) ? code : null,
       });
     }
+    const countExpired = expired();
     if (result.object !== "response.input_tokens" || !Number.isSafeInteger(result.input_tokens) ||
-        result.input_tokens <= 0 || now() >= receipt.expiresAtMs) {
+        result.input_tokens <= 0 || countExpired) {
       throw new CreatorResponsesCountError("CREATOR_RESPONSES_COUNT_INVALID_OR_EXPIRED",
-        now() >= receipt.expiresAtMs ? "PROVIDER_COUNT_EXPIRED" : "PROVIDER_COUNT_INVALID_RESPONSE");
+        countExpired ? "PROVIDER_COUNT_EXPIRED" : "PROVIDER_COUNT_INVALID_RESPONSE");
     }
     const tokens = result.input_tokens;
     let certified: boolean;
     try { certified = await ledger.certify({ ...admission, countAttemptId: receipt.countAttemptId, tokens }); }
     catch { throw new CreatorResponsesCountError("CREATOR_RESPONSES_COUNT_CERTIFICATION_UNCONFIRMED", "CERTIFICATION_RPC_ERROR"); }
-    if (certified !== true || now() >= receipt.expiresAtMs) {
+    if (certified !== true || expired()) {
       throw new CreatorResponsesCountError("CREATOR_RESPONSES_COUNT_CERTIFICATION_UNCONFIRMED",
         certified !== true ? "CERTIFICATION_DENIED" : "CERTIFICATION_EXPIRED");
     }

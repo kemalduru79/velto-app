@@ -209,8 +209,30 @@ test("replayed recoverable flag cannot authorize unrelated authority disagreemen
   assert.equal(restored.requests.length,0);
 });
 
-for(const unknown of [false,true]) test(`actual responses.create editorial requests disable SDK retries; unknown=${unknown}`,async()=>{
+for(const mode of ["success","unknown","sdk-success","sdk-expired"]) test(`editorial dispatch through ${mode}`,async t=>{
+  const unknown=mode==="unknown";
+  const useSdk=mode.startsWith("sdk-");
   const requests=[];
+  const RealOpenAI=require("openai").default;
+  let wall=1_800_000_000_000;
+  if(useSdk)t.mock.method(Date,"now",()=>wall);
+  let deadline;
+  class OfflineOpenAI extends RealOpenAI {
+    async fetchWithTimeout(...args){
+      if(mode==="sdk-expired")wall=deadline;
+      return super.fetchWithTimeout(...args);
+    }
+  }
+  const offlineFetch=async(url,init)=>{
+    assert.equal(String(url),"https://api.openai.com/v1/responses");
+    assert.equal(init.redirect,"error");
+    const request=JSON.parse(init.body);
+    requests.push({request});
+    const value=request.text.format.name==="creator_script_build_editorial_proposal"
+      ?{items:[{claim,evidenceSelections:[{sourceId:"source",spanId:"span",stance:"supports",contextNote:null}]}]}
+      :adjudication("world_state");
+    return Response.json(responseFixture(request,value));
+  };
   class FakeOpenAI {responses={create:async(request,options)=>{
     requests.push({request:clone(request),options:clone(options)});
     assert.equal(options.maxRetries,0);
@@ -227,10 +249,10 @@ for(const unknown of [false,true]) test(`actual responses.create editorial reque
   }};}
   const provider={};
   vm.runInNewContext(ts.transpileModule(fs.readFileSync("lib/creator/creatorScriptBuildProviders.server.ts","utf8"),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{
-    exports:provider,process:{env:{OPENAI_API_KEY:"inert-test-only"}},require:name=>{
+    exports:provider,fetch:offlineFetch,process:{env:{OPENAI_API_KEY:"inert-test-only"}},require:name=>{
       if(name === "./creatorScript.ts")return creatorScript;
       if(name === "node:crypto")return require(name);
-      if(name === "openai")return {default:FakeOpenAI};
+      if(name === "openai")return {default:useSdk?OfflineOpenAI:FakeOpenAI};
       if(name === "./creatorScriptBuildProviderContract.ts")return contract;
       if(name === "./creatorScriptBuildResearchEditorialCoordinator.ts")return {CreatorScriptBuildStageExecutionError};
       if(name === "../research/claimEvidenceGraph.ts")return graph;
@@ -245,8 +267,29 @@ for(const unknown of [false,true]) test(`actual responses.create editorial reque
     "creator_script_build_editorial_proposal","creator_script_build_claim_origin_adjudication",
   ].map(op=>[op,{model:LUNA,maxInputTokens:96_000,maxOutputTokens:TEST_OUTPUT_TOKENS}]))});
   budget.editorialModel=LUNA;
+  if(useSdk){
+    const reserve=budget.reserve;
+    budget.reserve=async input=>{
+      const held=await reserve(input);
+      deadline=wall+1000;
+      return {...held,dispatchBeforeMs:deadline};
+    };
+  }
   const executors=provider.createCreatorScriptBuildProviderExecutors({ownerId,projectId,responsesBudget:budget});
   const execute=()=>executors.executeEditorialProposal(value,recovery);
+  if(mode==="sdk-expired"){
+    await assert.rejects(execute());
+    assert.equal(requests.length,0);
+    assert.equal(ledger.size,1);
+    assert.equal([...ledger.values()][0].settlement.reason,"CERTIFICATE_EXPIRED_BEFORE_SEND");
+    return;
+  }
+  if(mode==="sdk-success"){
+    assert.equal((await execute()).proposal.items[0].claim.propositionKind,"world_state");
+    assert.equal(requests.length,2);
+    assert.equal(ledger.size,2);
+    return;
+  }
   if(unknown){await assert.rejects(execute(),e=>e.code === "CREATOR_SCRIPT_BUILD_OPERATION_RECONCILIATION_REQUIRED");assert.equal(requests.length,2);
     await assert.rejects(execute(),e=>e.code === "CREATOR_SCRIPT_BUILD_OPERATION_RECONCILIATION_REQUIRED");assert.equal(requests.length,2);
   }else{assert.equal((await execute()).proposal.items[0].claim.propositionKind,"world_state");assert.equal(requests.length,3);

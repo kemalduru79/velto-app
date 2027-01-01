@@ -179,17 +179,76 @@ async function directCountFixture() {
   const input={ownerId:"owner",projectId:"project",buildId:"build",operationType:op,logicalOperationId:"clock",model:LUNA,body,requestSha256:m.creatorResponsesSha256(body),apiProfile:m.CREATOR_RESPONSES_API_PROFILE};
   return {m,input};
 }
-test("future DB receipt is rejected before provider transport; aligned clock certifies exact count", async()=>{
+test("clock catch-up is single-use and charges elapsed time without extending expiry", async()=>{
   const {m,input}=await directCountFixture();
-  const now=1800000000000;
-  let calls=0,certifies=0;
-  const count=async()=>{calls++;return {object:"response.input_tokens",input_tokens:28146}};
-  const ledger={admit:async()=>({countAttemptId:"test",issuedAtMs:now+131,expiresAtMs:now+60131}),certify:async()=>{certifies++;return true}};
-  await assert.rejects(m.createCreatorResponsesInputCertifier(ledger,count,()=>now)(input),e=>e.diagnostics.countPhase==="ADMISSION_FUTURE_CLOCK"&&e.diagnostics.clockDeltaMs===131);
-  assert.equal(calls,0);assert.equal(certifies,0);
-  ledger.admit=async()=>({countAttemptId:"test",issuedAtMs:now-50,expiresAtMs:now+59950});
-  const out=await m.createCreatorResponsesInputCertifier(ledger,count,()=>now)(input);
-  assert.equal(out.tokens,28146);assert.equal(calls,1);assert.equal(certifies,1);
+  const base=1800000000000;
+  for(const [lead,wallAdvance,timerAdvance,ttl,pass] of [
+    [0,0,0,60000,true],[272,272,272,60000,true],[501,501,501,60000,false],
+    [272,0,272,60000,false],[272,-20,272,60000,false],
+    [272,272,501,60000,false],[272,272,272,272,false],[-60000,0,0,60000,false],
+  ]){
+    let wall=base,mono=0,admissions=0,calls=0,certifies=0,waits=0;
+    const receipt={countAttemptId:"test",issuedAtMs:base+lead,expiresAtMs:base+lead+ttl};
+    const ledger={admit:async()=>{admissions++;return receipt},certify:async()=>{certifies++;return true}};
+    const count=async(_body,options)=>{
+      calls++;assert.equal(options.maxRetries,0);assert.equal(options.timeout,ttl-mono-1);
+      assert.ok(wall>=receipt.issuedAtMs);return {object:"response.input_tokens",input_tokens:28146};
+    };
+    const run=m.createCreatorResponsesInputCertifier(ledger,count,()=>wall,()=>mono,async ms=>{
+      waits++;assert.equal(ms,lead);wall+=wallAdvance;mono+=timerAdvance;
+    });
+    if(pass){const out=await run(input);assert.equal(out.tokens,28146);assert.equal(out.expiresAtMs,receipt.expiresAtMs);}
+    else await assert.rejects(run(input),/CREATOR_RESPONSES_COUNT_ADMISSION_UNCONFIRMED/);
+    assert.equal(admissions,1);
+    assert.equal(waits,Number(lead>0&&lead<=500&&lead<ttl-1));
+    assert.equal(calls,Number(pass));assert.equal(certifies,Number(pass));
+  }
+});
+test("elapsed reservation time blocks dispatch even while wall time looks valid", async t=>{
+  const {budget,ledger}=config();
+  let elapsed=0;
+  t.mock.method(performance,"now",()=>elapsed);
+  const reserve=budget.reserve;
+  budget.reserve=async input=>{
+    const held=await reserve(input);
+    elapsed=60_000;
+    return held;
+  };
+  await assert.rejects(execute(base,budget,forbidden),fail("INPUT_TOKEN_BOUND_EXPIRED_AFTER_RESERVATION"));
+  assert.equal(ledger.size,1);
+  assert.equal([...ledger.values()][0].settlement.reason,"CERTIFICATE_EXPIRED_BEFORE_SEND");
+});
+test("network entry rechecks deadlines after SDK preparation and admits only one dispatch", async t=>{
+  const start=1_800_000_000_000;
+  let wall=start,mono=0;
+  t.mock.method(Date,"now",()=>wall);
+  t.mock.method(performance,"now",()=>mono);
+  for(const [scenario,wallDelta,monoDelta,code] of [
+    ["one ms before",999,20,null],["exact",1000,20,"INPUT_TOKEN_BOUND_EXPIRED_AFTER_RESERVATION"],
+    ["after",1001,20,"INPUT_TOKEN_BOUND_EXPIRED_AFTER_RESERVATION"],
+    ["monotonic deadline",20,999,"INPUT_TOKEN_BOUND_EXPIRED_AFTER_RESERVATION"],
+    ["clock rollback",-1,20,"INPUT_TOKEN_BOUND_EXPIRED_AFTER_RESERVATION"],
+    ["certificate expiry",1000,20,"INPUT_TOKEN_BOUND_EXPIRED_AFTER_RESERVATION"],
+  ]){
+    wall=start;mono=0;
+    const {budget,ledger}=config({certify:async()=>scenario==="certificate expiry"?{expiresAtMs:start+1000}:{}});
+    const reserve=budget.reserve;
+    budget.reserve=async input=>({...await reserve(input),dispatchBeforeMs:start+(scenario==="certificate expiry"?2000:1000)});
+    let dispatched=0;
+    const outcome=execute(base,budget,async(body,options,enter)=>{
+      assert.equal(options.maxRetries,0);
+      await Promise.resolve();
+      wall+=wallDelta;mono+=monoDelta;
+      enter();dispatched++;
+      assert.throws(enter,/DUPLICATE_PROVIDER_DISPATCH/);
+      return responseFixture(body,{});
+    });
+    if(code){
+      await assert.rejects(outcome,fail(code),scenario);
+      assert.equal([...ledger.values()][0].settlement.reason,"CERTIFICATE_EXPIRED_BEFORE_SEND");
+    }else await outcome;
+    assert.equal(dispatched,Number(!code),scenario);
+  }
 });
 test("provider error, invalid response and denied certification stay distinct and sanitized",async()=>{
   const {m,input}=await directCountFixture();
