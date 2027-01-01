@@ -227,6 +227,11 @@ for(const mode of ["success","unknown","sdk-success","sdk-expired"]) test(`edito
     assert.equal(String(url),"https://api.openai.com/v1/responses");
     assert.equal(init.redirect,"error");
     const request=JSON.parse(init.body);
+    if(request.text.format.name==="creator_script_build_editorial_proposal"){
+      assert.match(request.input[0].content,/each source\/span pair only once across supportingEvidence and evidenceSelections/);
+      assert.match(request.input[0].content,/one contextNote on its sole selection/);
+      assert.match(request.input[0].content,/Keep all other distinct passages needed to support the claim/);
+    }
     requests.push({request});
     const value=request.text.format.name==="creator_script_build_editorial_proposal"
       ?{items:[{claim,evidenceSelections:[{sourceId:"source",spanId:"span",stance:"supports",contextNote:null}]}]}

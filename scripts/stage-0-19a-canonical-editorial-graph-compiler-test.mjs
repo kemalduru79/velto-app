@@ -388,6 +388,21 @@ const selectionDedupGraph = compileCanonicalEditorialGraph({
 });
 assert.equal(selectionDedupGraph.evidence.length, 1);
 assert.equal(selectionDedupGraph.links.length, 1);
+const distinctSelections = compileCanonicalEditorialGraph({
+  proposal: { items: [{
+    claim: worldStateClaim,
+    evidenceSelections: [
+      repeatedSelection,
+      { ...repeatedSelection, spanId: "span-a-interview" },
+      { ...repeatedSelection, sourceId: "source-b", spanId: "span-b-archive" },
+    ],
+  }] },
+  sources,
+  spanCatalog,
+  requireExactSource: true,
+});
+assert.equal(distinctSelections.evidence.length, 3);
+assert.equal(distinctSelections.links.length, 3);
 assert.throws(
   () => compileCanonicalEditorialGraph({
     proposal: {
