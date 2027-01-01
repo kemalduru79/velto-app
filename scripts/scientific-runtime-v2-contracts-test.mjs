@@ -5,24 +5,28 @@ import {inspectScientificRuntimeProfile,selectScientificRuntimeProfile,executeSc
 import {validateScientificV2Profile,validateScientificV2Result,parseScientificV2Json} from '../lib/creator/scientificReview/runtimeV2Contracts.ts';
 import {scientificSha256,stableScientificJson} from '../lib/creator/scientificReview/authorityContracts.ts';
 import {profileFixture,profileHash,requestFixture,workerOutputFixture,resultJsonFixture,hash} from './fixtures/scientific-runtime-v2.mjs';
+import {assertScientificRuntimeExecutionAllowed,SCIENTIFIC_RUNTIME_BETA_MODE} from '../lib/creator/scientificReview/betaExecutionBoundary.ts';
 
+const disabled={name:'Error',message:'SCIENTIFIC_RUNTIME_DISABLED_FOR_BETA'};
+assert.equal(SCIENTIFIC_RUNTIME_BETA_MODE,'DISABLED');
+assert.throws(assertScientificRuntimeExecutionAllowed,disabled);
 const profile=profileFixture(),request=requestFixture();
 assert.equal(SCIENTIFIC_V2_REAL_EXECUTION_ENABLED,false);
 for(const id of ['linux-amd64-scientific-container-v2','linux-arm64-scientific-container-v2']){
  assert.equal(inspectScientificRuntimeProfile(id).availability,'UNQUALIFIED_EXECUTION_DISABLED');
- assert.throws(()=>selectScientificRuntimeProfile(id),/SCIENTIFIC_RUNTIME_DISABLED_FOR_BETA/);
- await assert.rejects(runScientificCalculationForProfile(request,{profileId:id,runDirectory:'/no-write-allowed'}),/SCIENTIFIC_RUNTIME_DISABLED_FOR_BETA/);
+ assert.throws(()=>selectScientificRuntimeProfile(id),disabled);
+ await assert.rejects(runScientificCalculationForProfile(request,{profileId:id,runDirectory:'/no-write-allowed'}),disabled);
 }
 for(const id of [undefined,null,'','ubuntu-python',{},'darwin-system-python-3.9.6-scipy-gated-v1\n']){
  assert.throws(()=>inspectScientificRuntimeProfile(id),/PROFILE_UNKNOWN/);
- assert.throws(()=>selectScientificRuntimeProfile(id),/SCIENTIFIC_RUNTIME_DISABLED_FOR_BETA/);
+ assert.throws(()=>selectScientificRuntimeProfile(id),disabled);
 }
 assert.equal(inspectScientificRuntimeProfile(SCIENTIFIC_DARWIN_V1_PROFILE).kind,'darwin_v1');
-assert.throws(()=>selectScientificRuntimeProfile(SCIENTIFIC_DARWIN_V1_PROFILE),/SCIENTIFIC_RUNTIME_DISABLED_FOR_BETA/);
+assert.throws(()=>selectScientificRuntimeProfile(SCIENTIFIC_DARWIN_V1_PROFILE),disabled);
 // Environment changes cannot switch the disabled production boundary on.
 const originalEnable=process.env.SCIENTIFIC_V2_REAL_EXECUTION_ENABLED;
 process.env.SCIENTIFIC_V2_REAL_EXECUTION_ENABLED='true';
-await assert.rejects(executeScientificContainerV2(),/SCIENTIFIC_RUNTIME_DISABLED_FOR_BETA/);
+await assert.rejects(executeScientificContainerV2(),disabled);
 if(originalEnable===undefined)delete process.env.SCIENTIFIC_V2_REAL_EXECUTION_ENABLED;else process.env.SCIENTIFIC_V2_REAL_EXECUTION_ENABLED=originalEnable;
 assert.deepEqual(validateScientificV2Profile(profile,profileHash(profile)),profile);
 const arm=structuredClone(profile);arm.profileId='linux-arm64-scientific-container-v2';arm.platform='linux/arm64';

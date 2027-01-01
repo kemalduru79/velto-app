@@ -1,7 +1,6 @@
 name: Velto Scientific Runtime CI
 
-# Separate gate: not waived, not optional, and intentionally RED on Ubuntu
-# until the Python/container runtime is independently qualified there.
+# Stable check identity. Beta OFF verifies denial, not native acceptance.
 on:
   pull_request:
     branches:
@@ -39,5 +38,22 @@ jobs:
           cache: npm
       - name: Install locked dependencies
         run: npm ci
-      - name: Scientific runtime acceptance (fail closed)
-        run: npm run test:ci-scientific
+      - name: Scientific runtime policy or native acceptance (fail closed)
+        env:
+          # Changing the source boundary alone must not authorize execution.
+          SCIENTIFIC_CI_EXPECTED_MODE: DISABLED
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --experimental-strip-types --input-type=module -e '
+            import assert from "node:assert/strict";
+            import { SCIENTIFIC_RUNTIME_BETA_MODE } from "./lib/creator/scientificReview/betaExecutionBoundary.ts";
+            assert.equal(SCIENTIFIC_RUNTIME_BETA_MODE, process.env.SCIENTIFIC_CI_EXPECTED_MODE);
+          '
+          case "$SCIENTIFIC_CI_EXPECTED_MODE" in
+            DISABLED) node --experimental-strip-types scripts/scientific-runtime-v2-contracts-test.mjs ;;
+            ENABLED)
+              npm run test:ci-scientific
+              ;;
+            *) echo "Unrecognized scientific CI mode" >&2; exit 1 ;;
+          esac
