@@ -74,7 +74,10 @@ const main=fs.readFileSync(".github/workflows/ci.yml","utf8");
 const pkg=JSON.parse(fs.readFileSync("package.json","utf8"));
 assert.doesNotMatch(critical,/["']scripts\/stage-5e1g-b-scientific-computing-test\.mjs["']/);
 assert.match(pkg.scripts["test:ci-scientific"],/stage-5e1g-b-scientific-computing-test\.mjs/);
-assert.match(scientific,/run:\s*npm run test:ci-scientific/);
+assert.match(scientific,/SCIENTIFIC_CI_EXPECTED_MODE: DISABLED/);
+assert.match(scientific,/assert\.equal\(SCIENTIFIC_RUNTIME_BETA_MODE, process\.env\.SCIENTIFIC_CI_EXPECTED_MODE\)/);
+assert.match(scientific,/DISABLED\) node --experimental-strip-types scripts\/scientific-runtime-v2-contracts-test\.mjs ;;/);
+assert.match(scientific,/ENABLED\)\s+npm run test:ci-scientific\s+;;/);
 assert.match(main,/run:\s*npm run test:ci-critical/);
 for(const workflow of [main,scientific]){
  assert.doesNotMatch(workflow,/continue-on-error|\|\|\s*true|\bexit\s+0\b/);
