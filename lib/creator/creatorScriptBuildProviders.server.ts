@@ -730,7 +730,7 @@ export async function executeCreatorScriptBuildEditorialProposalProvider(input: 
           selectionsPerItem: MAX_EDITORIAL_PROPOSAL_V2_SELECTIONS_PER_ITEM } },
       schemaName: "creator_script_build_editorial_proposal",
       schema: editorialProposalSchema(selectedValue, proseSpanIds, [...unitsById.keys()], [...verifiedNotesById.keys()]),
-      temperature: 0.2,
+      temperature: 0,
     });
     // Validate the provider's exact structural schema before persisting any content.
     // Semantic reconciliation still owns all kind/origin decisions, including E6L.

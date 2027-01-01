@@ -18,7 +18,7 @@ import { createCreatorScriptBuildOperationId, canonicalCreatorScriptBuildJson } 
 import { ownerId, buildId, projectId, revision, clone, createSnapshot, buildRecord, MemoryRepository, authorityFixture, seedPendingEditorialParent } from "./test-support/creator-script-repair-replay.mjs";
 
 import * as responsesBudget from "../lib/creator/creatorScriptBuildOpenAIBudget.ts";
-import { budgetFixture, responseFixture, MINI, TEST_OUTPUT_TOKENS } from "./test-support/creator-script-responses-budget.mjs";
+import { budgetFixture, responseFixture, LUNA, TEST_OUTPUT_TOKENS } from "./test-support/creator-script-responses-budget.mjs";
 
 const require = createRequire(import.meta.url);
 const exports = {};
@@ -216,6 +216,10 @@ for(const unknown of [false,true]) test(`actual responses.create editorial reque
     assert.equal(options.maxRetries,0);
     assert.equal(request.max_output_tokens,TEST_OUTPUT_TOKENS);
     assert.equal(request.truncation,"disabled");
+    assert.equal(request.model,LUNA);
+    assert.equal(request.service_tier,"default");
+    assert.equal(request.reasoning.effort,"low");
+    assert.equal(Object.hasOwn(request,"temperature"),false);
     const user=JSON.parse(request.input[1].content);
     if(request.text.format.name === "creator_script_build_editorial_proposal")return responseFixture(request,{items:[{claim,evidenceSelections:[{sourceId:"source",spanId:"span",stance:"supports",contextNote:null}]}]});
     if(unknown)throw new Error("synthetic unknown outcome");
@@ -237,9 +241,10 @@ for(const unknown of [false,true]) test(`actual responses.create editorial reque
   });
   const h=setup();const recovery=createCreatorScriptBuildEditorialRecoveryContext({repository:h.repository,build:h.repository.build,parentOperationId: seedPendingEditorialParent(h.repository, "parent"),assertAuthority:async()=>{}}).context;
   const value={version:"0.19E2A-editorial-request-v1",topic:"memory",creatorProfile:{},sources:[{sourceId:"source"}],sourceResearchPurposes:{},candidateSpans:[{sourceId:"source",spanId:"span",text:"Memory contributes to identity.",evidenceSpecificity:"concrete_observation"}]};
-  const {budget,ledger}=budgetFixture({ownerId,projectId,buildId,limits:Object.fromEntries([
+  const {budget,ledger}=budgetFixture({ownerId,projectId,buildId,ceiling:20_000,limits:Object.fromEntries([
     "creator_script_build_editorial_proposal","creator_script_build_claim_origin_adjudication",
-  ].map(op=>[op,{model:MINI,maxInputTokens:500_000,maxOutputTokens:TEST_OUTPUT_TOKENS}]))});
+  ].map(op=>[op,{model:LUNA,maxInputTokens:96_000,maxOutputTokens:TEST_OUTPUT_TOKENS}]))});
+  budget.editorialModel=LUNA;
   const executors=provider.createCreatorScriptBuildProviderExecutors({ownerId,projectId,responsesBudget:budget});
   const execute=()=>executors.executeEditorialProposal(value,recovery);
   if(unknown){await assert.rejects(execute(),e=>e.code === "CREATOR_SCRIPT_BUILD_OPERATION_RECONCILIATION_REQUIRED");assert.equal(requests.length,2);

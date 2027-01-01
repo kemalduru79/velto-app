@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createHash } from "node:crypto";
 import { executeBudgetedCreatorScriptBuildResponse as execute } from "../lib/creator/creatorScriptBuildOpenAIBudget.ts";
-import { budgetFixture, responseFixture, MINI, SOL } from "./test-support/creator-script-responses-budget.mjs";
+import { budgetFixture, responseFixture, LUNA, MINI, SOL } from "./test-support/creator-script-responses-budget.mjs";
 
 const op = "creator_script_build_grounding_coverage";
 const repair = "creator_script_build_script_repair";
@@ -17,6 +17,25 @@ const config = (rest = {}) => budgetFixture({ ...base, limits: {
 }, ...rest });
 const fail = reason => error => error.code === "CREATOR_SCRIPT_BUILD_" + reason;
 const forbidden = async () => { assert.fail("No transport authorized"); };
+
+test("Luna proposal rejects incompatible options before counting or reserving and respects the ceiling", async () => {
+  const operationType = "creator_script_build_editorial_proposal";
+  const proposal = { ...base, operationType, model: LUNA, temperature: 0 };
+  const { budget, ledger } = config({
+    limits: { [operationType]: { model: LUNA, maxInputTokens: 96_000, maxOutputTokens: 20 } },
+    ceiling: 14, // 20 certified input tokens at the maximum cache-write rate + 20 output tokens costs 15 microUSD.
+  });
+  const certify = budget.certifyInputUpperBound;
+  let counts = 0;
+  budget.certifyInputUpperBound = (...args) => { counts++; return certify(...args); };
+  for (const options of [{ temperature: 0.2 }, { reasoningEffort: "medium" }]) {
+    await assert.rejects(execute({ ...proposal, ...options }, budget, forbidden), fail("MODEL_REQUEST_OPTIONS_INCOMPATIBLE"));
+  }
+  assert.equal(counts, 0);
+  await assert.rejects(execute(proposal, budget, forbidden), fail("BUDGET_RESERVATION_DENIED"));
+  assert.equal(counts, 1);
+  assert.equal(ledger.size, 0);
+});
 const amount = usage => ({ input_tokens: usage.input, output_tokens: usage.output,
   total_tokens: usage.input + usage.output,
   input_tokens_details: { cached_tokens: usage.cached ?? 0, cache_write_tokens: usage.writes ?? 0,
