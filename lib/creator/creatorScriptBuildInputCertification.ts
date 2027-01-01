@@ -64,6 +64,15 @@ export type CreatorCountLedger = Readonly<{
   certify: (input: CountAdmission & { countAttemptId: string; tokens: number }) => Promise<boolean>;
 }>;
 
+export class CreatorResponsesCountError extends Error {
+  readonly diagnostics: Readonly<Record<string, string | number | boolean | null>>;
+  constructor(message: string, phase: string, details: Record<string, string | number | boolean | null> = {}) {
+    super(message);
+    this.name = "CreatorResponsesCountError";
+    this.diagnostics = Object.freeze({ countPhase: phase, ...details });
+  }
+}
+
 export function createCreatorResponsesInputCertifier(
   ledger: CreatorCountLedger,
   count: (body: InputTokenCountParams, options: { maxRetries: 0; timeout: number; fetchOptions: { redirect: "error" } }) =>
@@ -76,23 +85,46 @@ export function createCreatorResponsesInputCertifier(
     const { ownerId, projectId, buildId, operationType, logicalOperationId, model, requestSha256, apiProfile } = input;
     const admission = { ownerId, projectId, buildId, operationType, logicalOperationId, model,
       requestSha256, countRequestSha256, apiProfile };
-    const receipt = await ledger.admit(admission);
+    let receipt: CountReceipt | null;
+    try { receipt = await ledger.admit(admission); }
+    catch { throw new CreatorResponsesCountError("CREATOR_RESPONSES_COUNT_ADMISSION_UNCONFIRMED", "ADMISSION_RPC_OR_RECEIPT_ERROR"); }
     const observedAt = now();
     if (!receipt || !Number.isSafeInteger(receipt.issuedAtMs) || !Number.isSafeInteger(receipt.expiresAtMs) ||
         receipt.issuedAtMs > observedAt || receipt.expiresAtMs <= observedAt ||
         receipt.expiresAtMs - receipt.issuedAtMs > CREATOR_RESPONSES_CERTIFICATE_MAX_AGE_MS) {
-      throw new Error("CREATOR_RESPONSES_COUNT_ADMISSION_UNCONFIRMED");
+      const future = receipt && Number.isSafeInteger(receipt.issuedAtMs) && receipt.issuedAtMs > observedAt;
+      throw new CreatorResponsesCountError("CREATOR_RESPONSES_COUNT_ADMISSION_UNCONFIRMED",
+        future ? "ADMISSION_FUTURE_CLOCK" : "ADMISSION_DENIED_OR_INVALID",
+        future ? { clockDeltaMs: Math.min(600000, (receipt?.issuedAtMs ?? observedAt) - observedAt) } : {});
     }
     // A committed claim is consumed even if dispatch, the response or certification is uncertain.
-    const result = await count(body, { maxRetries: 0, timeout: receipt.expiresAtMs - observedAt,
-      fetchOptions: { redirect: "error" } });
+    let result: Awaited<ReturnType<typeof count>>;
+    try {
+      result = await count(body, { maxRetries: 0, timeout: receipt.expiresAtMs - observedAt,
+        fetchOptions: { redirect: "error" } });
+    } catch (error) {
+      const status = (error as { status?: unknown } | null)?.status;
+      const code = (error as { code?: unknown } | null)?.code;
+      const safeCodes = ["model_not_found", "invalid_api_key", "insufficient_quota", "rate_limit_exceeded",
+        "invalid_request_error", "unsupported_parameter", "invalid_json_schema", "server_error", "context_length_exceeded"];
+      throw new CreatorResponsesCountError("CREATOR_RESPONSES_COUNT_INVALID_OR_EXPIRED", "PROVIDER_COUNT_ERROR", {
+        providerHttpStatus: typeof status === "number" && Number.isInteger(status) && status >= 100 && status <= 599 ? status : null,
+        providerCode: typeof code === "string" && safeCodes.includes(code) ? code : null,
+      });
+    }
     if (result.object !== "response.input_tokens" || !Number.isSafeInteger(result.input_tokens) ||
         result.input_tokens <= 0 || now() >= receipt.expiresAtMs) {
-      throw new Error("CREATOR_RESPONSES_COUNT_INVALID_OR_EXPIRED");
+      throw new CreatorResponsesCountError("CREATOR_RESPONSES_COUNT_INVALID_OR_EXPIRED",
+        now() >= receipt.expiresAtMs ? "PROVIDER_COUNT_EXPIRED" : "PROVIDER_COUNT_INVALID_RESPONSE");
     }
     const tokens = result.input_tokens;
-    if (await ledger.certify({ ...admission, countAttemptId: receipt.countAttemptId, tokens }) !== true ||
-        now() >= receipt.expiresAtMs) throw new Error("CREATOR_RESPONSES_COUNT_CERTIFICATION_UNCONFIRMED");
+    let certified: boolean;
+    try { certified = await ledger.certify({ ...admission, countAttemptId: receipt.countAttemptId, tokens }); }
+    catch { throw new CreatorResponsesCountError("CREATOR_RESPONSES_COUNT_CERTIFICATION_UNCONFIRMED", "CERTIFICATION_RPC_ERROR"); }
+    if (certified !== true || now() >= receipt.expiresAtMs) {
+      throw new CreatorResponsesCountError("CREATOR_RESPONSES_COUNT_CERTIFICATION_UNCONFIRMED",
+        certified !== true ? "CERTIFICATION_DENIED" : "CERTIFICATION_EXPIRED");
+    }
     return Object.freeze({ ...receipt, model, requestSha256, countRequestSha256, apiProfile, tokens });
   };
 }

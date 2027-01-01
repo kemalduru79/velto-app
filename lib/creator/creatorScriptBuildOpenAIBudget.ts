@@ -7,7 +7,7 @@ import {
 import type { EconomicCostResult } from "../economics/types.ts";
 import { parseCreatorScriptBuildModelJson } from "./creatorScriptBuildProviderContract.ts";
 import {
-  CREATOR_RESPONSES_API_PROFILE, CREATOR_RESPONSES_CERTIFICATE_MAX_AGE_MS, createCreatorInputCountingRequest,
+  CreatorResponsesCountError, CREATOR_RESPONSES_API_PROFILE, CREATOR_RESPONSES_CERTIFICATE_MAX_AGE_MS, createCreatorInputCountingRequest,
   creatorResponsesSha256, type CreatorInputCertificate, type CreatorInputCertificationRequest,
 } from "./creatorScriptBuildInputCertification.ts";
 
@@ -87,17 +87,19 @@ export type CreatorScriptBuildResponsesBudget = CreatorPaidLedger & Readonly<{
 export class CreatorScriptBuildBudgetError extends Error {
   readonly code: string;
   readonly uncertain: boolean;
+  readonly diagnostics: Readonly<Record<string, string | number | boolean | null>>;
 
-  constructor(code: string, uncertain: boolean) {
+  constructor(code: string, uncertain: boolean, diagnostics: Record<string, string | number | boolean | null> = {}) {
     super(code);
     this.name = "CreatorScriptBuildBudgetError";
     this.code = code;
     this.uncertain = uncertain;
+    this.diagnostics = Object.freeze({ ...diagnostics });
   }
 }
 
-const denied = (reason: string, uncertain = false): never => {
-  throw new CreatorScriptBuildBudgetError(`CREATOR_SCRIPT_BUILD_${reason}`, uncertain);
+const denied = (reason: string, uncertain = false, diagnostics: Record<string, string | number | boolean | null> = {}): never => {
+  throw new CreatorScriptBuildBudgetError(`CREATOR_SCRIPT_BUILD_${reason}`, uncertain, diagnostics);
 };
 const digest = creatorResponsesSha256;
 const positive = (value: number) => Number.isSafeInteger(value) && value > 0;
@@ -164,13 +166,18 @@ async function prepareRequest(input: CreatorScriptBuildOpenAIRequest, budget: Cr
     operationType: input.operationType, logicalOperationId: input.logicalOperationId,
     model, body, requestSha256, apiProfile: CREATOR_RESPONSES_API_PROFILE } as const;
   const countRequestSha256 = digest(JSON.stringify(createCreatorInputCountingRequest(certification)));
-  const count = await Promise.resolve().then(() => budget.certifyInputUpperBound(certification)).catch(() => null);
+  let count: Awaited<ReturnType<typeof budget.certifyInputUpperBound>>;
+  try { count = await budget.certifyInputUpperBound(certification); }
+  catch (error) {
+    return denied("INPUT_TOKEN_BOUND_UNVERIFIED", false, error instanceof CreatorResponsesCountError
+      ? { ...error.diagnostics } : { countPhase: "CERTIFIER_UNCLASSIFIED" });
+  }
   const now = Date.now();
   if (!count || count.requestSha256 !== requestSha256 || count.countRequestSha256 !== countRequestSha256 ||
       !count.countAttemptId || count.apiProfile !== certification.apiProfile || count.model !== model || !positive(count.tokens) ||
       !positive(count.issuedAtMs) || !positive(count.expiresAtMs) || count.issuedAtMs > now ||
       count.expiresAtMs <= now || count.expiresAtMs - count.issuedAtMs > CREATOR_RESPONSES_CERTIFICATE_MAX_AGE_MS) {
-    return denied("INPUT_TOKEN_BOUND_UNVERIFIED");
+    return denied("INPUT_TOKEN_BOUND_UNVERIFIED", false, { countPhase: "CERTIFICATE_INVALID_OR_EXPIRED" });
   }
   if (count.tokens > inputLimit) return denied("INPUT_TOKEN_CAPACITY_EXCEEDED");
   const certificate = Object.freeze({ ...count });

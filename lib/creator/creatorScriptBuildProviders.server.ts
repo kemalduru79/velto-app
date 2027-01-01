@@ -162,6 +162,7 @@ async function runOpenAIJson(input: CreatorScriptBuildOpenAIRequest, budget?: Cr
     throw new CreatorScriptBuildStageExecutionError({
       category: "PROVIDER", code: error.code,
       retryability: error.uncertain ? "UNKNOWN_OUTCOME" : "NON_RETRYABLE",
+      diagnostics: { ...error.diagnostics },
     });
   }
   const { parsed, requestId, responseId } = result;

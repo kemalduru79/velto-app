@@ -161,3 +161,46 @@ test("ambiguous send receives no retry and leaves funds committed against later 
   await assert.rejects(execute(request, budget, forbidden), fail("BUDGET_RESERVATION_DENIED"));
   await assert.rejects(execute({ ...request, logicalOperationId: "repair-target:2" }, budget, forbidden), fail("BUDGET_RESERVATION_DENIED"));
 });
+
+
+test("count diagnostics retain fail-closed phase and sanitized status without paid reservation", async () => {
+  const {CreatorResponsesCountError}=await import("../lib/creator/creatorScriptBuildInputCertification.ts");
+  const {budget,ledger}=config();
+  for (const [phase,details] of [["ADMISSION_FUTURE_CLOCK",{clockDeltaMs:131}],["PROVIDER_COUNT_ERROR",{providerHttpStatus:429,providerCode:"rate_limit_exceeded"}],["CERTIFICATION_DENIED",{}]]) {
+    budget.certifyInputUpperBound=async()=>{throw new CreatorResponsesCountError("COUNT_FAILED",phase,details)};
+    await assert.rejects(execute(base,budget,forbidden),e=>e.code==="CREATOR_SCRIPT_BUILD_INPUT_TOKEN_BOUND_UNVERIFIED"&&e.uncertain===false&&e.diagnostics.countPhase===phase&&Object.entries(details).every(([k,v])=>e.diagnostics[k]===v));
+    assert.equal(ledger.size,0);
+  }
+});
+
+async function directCountFixture() {
+  const m=await import("../lib/creator/creatorScriptBuildInputCertification.ts");
+  const body=JSON.stringify({model:LUNA,input:[{type:"message",role:"system",content:"Return JSON."},{type:"message",role:"user",content:"Synthetic."}],text:{format:{type:"json_schema",name:"diagnostic",strict:true,schema:{type:"object",properties:{ok:{type:"boolean"}},required:["ok"],additionalProperties:false}}},truncation:"disabled",service_tier:"default",store:false,max_output_tokens:64,reasoning:{effort:"low"}});
+  const input={ownerId:"owner",projectId:"project",buildId:"build",operationType:op,logicalOperationId:"clock",model:LUNA,body,requestSha256:m.creatorResponsesSha256(body),apiProfile:m.CREATOR_RESPONSES_API_PROFILE};
+  return {m,input};
+}
+test("future DB receipt is rejected before provider transport; aligned clock certifies exact count", async()=>{
+  const {m,input}=await directCountFixture();
+  const now=1800000000000;
+  let calls=0,certifies=0;
+  const count=async()=>{calls++;return {object:"response.input_tokens",input_tokens:28146}};
+  const ledger={admit:async()=>({countAttemptId:"test",issuedAtMs:now+131,expiresAtMs:now+60131}),certify:async()=>{certifies++;return true}};
+  await assert.rejects(m.createCreatorResponsesInputCertifier(ledger,count,()=>now)(input),e=>e.diagnostics.countPhase==="ADMISSION_FUTURE_CLOCK"&&e.diagnostics.clockDeltaMs===131);
+  assert.equal(calls,0);assert.equal(certifies,0);
+  ledger.admit=async()=>({countAttemptId:"test",issuedAtMs:now-50,expiresAtMs:now+59950});
+  const out=await m.createCreatorResponsesInputCertifier(ledger,count,()=>now)(input);
+  assert.equal(out.tokens,28146);assert.equal(calls,1);assert.equal(certifies,1);
+});
+test("provider error, invalid response and denied certification stay distinct and sanitized",async()=>{
+  const {m,input}=await directCountFixture();
+  const now=1800000000000;
+  const receipt={countAttemptId:"test",issuedAtMs:now-50,expiresAtMs:now+59950};
+  let certifies=0;
+  const ledger={admit:async()=>receipt,certify:async()=>{certifies++;return false}};
+  const fail=async(count,phase)=>assert.rejects(m.createCreatorResponsesInputCertifier(ledger,count,()=>now)(input),e=>e.diagnostics.countPhase===phase&&!JSON.stringify(e.diagnostics).includes("sk-secret"));
+  await fail(async()=>{throw Object.assign(Error("sk-secret"),{status:429,code:"rate_limit_exceeded"})},"PROVIDER_COUNT_ERROR");
+  await fail(async()=>({object:"wrong",input_tokens:1}),"PROVIDER_COUNT_INVALID_RESPONSE");
+  assert.equal(certifies,0);
+  await fail(async()=>({object:"response.input_tokens",input_tokens:42}),"CERTIFICATION_DENIED");
+  assert.equal(certifies,1);
+});
