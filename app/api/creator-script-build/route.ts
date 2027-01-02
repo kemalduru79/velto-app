@@ -48,7 +48,10 @@ const controller = createCreatorScriptBuildApiController({
     return createCreatorScriptBuildRuntime({
       buildRepository: services.creatorScriptBuildRepository,
       projectRepository: services.projectRepository,
-      providers: createCreatorScriptBuildProviderExecutors({ ownerId, projectId: authoritativeProjectId, ...budgets }),
+      providers: createCreatorScriptBuildProviderExecutors({
+        ownerId, projectId: authoritativeProjectId, ...budgets,
+        offlineSupportReference: Boolean(budgets.responsesBudget),
+      }),
     });
   },
 });

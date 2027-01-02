@@ -275,6 +275,17 @@ export class SupabaseCreatorScriptBuildRepository implements CreatorScriptBuildR
     }
   }
 
+  async admitVersionedEditorialProposalDispatch(input: CreatorEditorialChildScope) {
+    const { data, error } = await createServerSupabaseClient().rpc("velto_creator_editorial_proposal_dispatch_v2", {
+      p_owner: input.ownerId, p_build: input.buildId, p_parent: input.parentOperationId,
+      p_child: input.operationId, p_wire: "support-reference-v1",
+    });
+    if (error || data !== "support-reference-v1") {
+      mutationFailure("CREATOR_SCRIPT_BUILD_EDITORIAL_DISPATCH_ADMISSION_FAILED", error, data);
+    }
+    return "support-reference-v1" as const;
+  }
+
   async getOperationForOwner(
     operationId: string,
     buildId: string,

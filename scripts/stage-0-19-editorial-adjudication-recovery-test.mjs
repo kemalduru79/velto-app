@@ -326,6 +326,10 @@ for(const mode of ["success","unknown","sdk-success","sdk-expired","sdk-referenc
     },
   });
   const h=setup();const recovery=createCreatorScriptBuildEditorialRecoveryContext({repository:h.repository,build:h.repository.build,parentOperationId: seedPendingEditorialParent(h.repository, "parent"),assertAuthority:async()=>{}}).context;
+  if(mode==="sdk-reference")h.repository.admitVersionedEditorialProposalDispatch=async scope=>{
+    await h.repository.admitEditorialChildDispatch(scope);
+    return "support-reference-v1";
+  };
   const value={version:"0.19E2A-editorial-request-v1",topic:"memory",creatorProfile:{},sources:[{sourceId:"source"}],sourceResearchPurposes:{},candidateSpans:[{sourceId:"source",spanId:"span",text:"Memory contributes to identity.",evidenceSpecificity:"concrete_observation"}]};
   if(mode==="sdk-reference"){
     value.sources=[{...authorityFixture().graph.sources[0],sourceId:"source",url:"https://example.org/memory"}];
@@ -553,6 +557,10 @@ test("required document rejects institutional attribution first introduced by an
 
 function evidenceBoundProposal(change = () => {}, referenceWire = false) {
   const h = setup();
+  if(referenceWire)h.repository.admitVersionedEditorialProposalDispatch=async scope=>{
+    await h.repository.admitEditorialChildDispatch(scope);
+    return "support-reference-v1";
+  };
   const recovery = createCreatorScriptBuildEditorialRecoveryContext({
     repository: h.repository, build: h.repository.build, parentOperationId: seedPendingEditorialParent(h.repository, "verified-inventory"),
     assertAuthority: async () => {},

@@ -465,7 +465,7 @@ const { MATERIAL_GROUNDING_POLICY, createEditorialMaterialCoverage, materializeE
     offlineSupportReference,
     ownerId: "table-owner", projectId: "table-project",
     value: { topic: "Schedule", creatorProfile: {}, sourceResearchPurposes: {}, sources, candidateSpans, verifiedEvidenceInventory:inventory },
-    recovery: { buildId:"synthetic-build",runStep: (_step, closure) => closure("synthetic-proposal") },
+    recovery: { buildId:"synthetic-build",runStep: (step, closure) => closure("synthetic-proposal",step.proposalWireVersion) },
     runJson: async request => {
       calls.push(request.schemaName);
       if (request.schemaName === "creator_script_build_editorial_proposal") {

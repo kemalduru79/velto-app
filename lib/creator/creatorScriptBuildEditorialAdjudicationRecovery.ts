@@ -24,10 +24,11 @@ type Step = {
   authority: CreatorScriptBuildJson;
   priorRejection: CreatorScriptBuildJson | null;
   firstGroundingAuthority?: CreatorScriptBuildJson;
+  proposalWireVersion?: "support-reference-v1";
 };
 export type CreatorScriptBuildEditorialRecoveryContext = {
   buildId: string;
-  runStep: (step: Step, execute: (operationId: string) => Promise<CreatorScriptBuildJson>) => Promise<CreatorScriptBuildJson>;
+  runStep: (step: Step, execute: (operationId: string, wireVersion?: "support-reference-v1") => Promise<CreatorScriptBuildJson>) => Promise<CreatorScriptBuildJson>;
 };
 
 export function createCreatorScriptBuildEditorialRecoveryContext(input: {
@@ -129,12 +130,26 @@ export function createCreatorScriptBuildEditorialRecoveryContext(input: {
           buildId: input.build.buildId, operationId });
       }
       await input.assertAuthority();
-      await guarded(() => input.repository.admitEditorialChildDispatch({
+      const scope = {
         ownerId: request.ownerId, buildId: request.buildId, parentOperationId: input.parentOperationId, operationId,
-      }), operationId);
+      };
+      let wireVersion: "support-reference-v1" | undefined;
+      if (step.proposalWireVersion !== undefined) {
+        if (step.kind !== "proposal" || step.ordinal !== 1 || !input.repository.admitVersionedEditorialProposalDispatch) {
+          throw new CreatorScriptBuildCoordinatorBlockedError({ code: "CREATOR_SCRIPT_BUILD_OPERATION_RECONCILIATION_REQUIRED",
+            buildId: input.build.buildId, operationId });
+        }
+        wireVersion = await guarded(() => input.repository.admitVersionedEditorialProposalDispatch!(scope), operationId);
+        if (wireVersion !== step.proposalWireVersion) {
+          throw new CreatorScriptBuildCoordinatorBlockedError({ code: "CREATOR_SCRIPT_BUILD_OPERATION_RECONCILIATION_REQUIRED",
+            buildId: input.build.buildId, operationId });
+        }
+      } else {
+        await guarded(() => input.repository.admitEditorialChildDispatch(scope), operationId);
+      }
       let outcome: CreatorScriptBuildJson;
       try {
-        outcome = await execute(operationId);
+        outcome = await execute(operationId, wireVersion);
       } catch (error) {
         if (error instanceof CreatorScriptBuildCoordinatorBlockedError) throw error;
         const classified = error instanceof CreatorScriptBuildStageExecutionError ? error :

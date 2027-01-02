@@ -103,6 +103,7 @@ export interface CreatorScriptBuildRepository {
     input: RequestCreatorScriptBuildOperationInput,
   ): Promise<{ operation: CreatorScriptBuildOperation; created: boolean }>;
   admitEditorialChildDispatch(input: CreatorEditorialChildScope): Promise<void>;
+  admitVersionedEditorialProposalDispatch?(input: CreatorEditorialChildScope): Promise<"support-reference-v1">;
   getOperationForOwner(
     operationId: string,
     buildId: string,

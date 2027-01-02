@@ -676,7 +676,7 @@ export async function executeCreatorScriptBuildEditorialProposalProvider(input: 
   const selectedValue = verifiedProposalInput(value);
   const boundSpans = value.verifiedEvidenceInventory === undefined ? null :
     new Map(selectedValue.candidateSpans.map(span => [span.spanId, span]));
-  const referenceWire = Boolean(input.offlineSupportReference && boundSpans);
+  const requestedWire = input.offlineSupportReference && boundSpans ? "support-reference-v1" as const : undefined;
   const originatingResearchSourceIds = boundSpans ? selectedValue.sources.filter(source =>
     classifyResearchSourceDirectness(source).directness === "primary").map(source => source.sourceId) : undefined;
   const originEligibility = originatingResearchSourceIds ? { originatingResearchSourceIds } : {};
@@ -705,7 +705,13 @@ export async function executeCreatorScriptBuildEditorialProposalProvider(input: 
     }
     : selectedValue;
   const proposal = await input.recovery.runStep({ kind: "proposal", ordinal: 1,
-    authority: value as unknown as CreatorScriptBuildJson, priorRejection: null }, async (operationId) => {
+    authority: value as unknown as CreatorScriptBuildJson, priorRejection: null,
+    ...(requestedWire ? { proposalWireVersion: requestedWire } : {}),
+  }, async (operationId, admittedWire) => {
+    if (admittedWire !== requestedWire) throw new CreatorScriptBuildStageExecutionError({
+      category: "MODEL_CONTRACT", code: "CREATOR_SCRIPT_BUILD_EDITORIAL_WIRE_INVALID", retryability: "NON_RETRYABLE",
+    });
+    const referenceWire = admittedWire === "support-reference-v1";
     const schema = editorialProposalSchema(selectedValue, proseSpanIds, [...unitsById.keys()], [...verifiedNotesById.keys()]);
     if (referenceWire) {
       const branches = schema.properties.items.items as {anyOf?: Array<{required:string[]; properties:Record<string,unknown>}>};
