@@ -35,12 +35,16 @@ with tempfile.TemporaryDirectory(prefix="step236-pg-", dir="/tmp") as folder:
         create schema auth; create table auth.users(id uuid primary key);
         create function auth.uid() returns uuid language sql as $$select null::uuid$$;
         create table public.velto_projects(id uuid primary key, owner_user_id uuid not null, updated_at timestamptz, flow_type text);
+        create table public.velto_credit_reservations(id uuid primary key);
+        grant select on public.velto_projects to service_role;
         insert into auth.users values ('{owner}');
         insert into public.velto_projects values ('{project}','{owner}',now(),'creator_lab');
         """)
         for f in ["20261002175339_stage_0_19e1_creator_script_build_foundation.sql",
-                  "20261213090000_creator_editorial_journal_transactions_v1.sql"]:
+                  "20261213090000_creator_editorial_journal_transactions_v1.sql",
+                  "20260822100000_stage_0_10b_creator_economics.sql"]:
             sql((root/"supabase/migrations"/f).read_text())
+        sql((root/"docs/m2-creator-script-budget-v1.proposal.sql").read_text())
         def fixture(n, eligible=True):
             b = f"33333333-3333-4333-8333-{n:012d}"
             pv = "creator-script-build-editorial-proposal-v3"
@@ -107,5 +111,23 @@ with tempfile.TemporaryDirectory(prefix="step236-pg-", dir="/tmp") as folder:
             results = list(pool.map(race,[old_rpc,new_call(g)]))
         assert sum(x is not None for x in results)==1
         print("PASS actual PostgreSQL: old rows preserved, permissions, wrong scope, rollback, legacy/replay refusal, old/new concurrency")
+        for n, mode in enumerate(["success","expired","count-error","low-budget","unknown"], 10):
+            args, child, _ = fixture(n)
+            b = f"33333333-3333-4333-8333-{n:012d}"
+            parent = args.split(",")[2].strip("'")
+            op = "creator_script_build_editorial_proposal"
+            limit = json.dumps({op:dict(model="gpt-6-luna",maxInputTokens=96000,maxOutputTokens=8192,maxCountRequests=1)})
+            sql(f"""
+            insert into velto_script_budget.owner_periods values
+              ('{owner}',date_trunc('month',now() at time zone 'UTC')::date,3000000,96,58,'fixture')
+              on conflict do nothing;
+            insert into velto_script_budget.authorizations values
+              ('{b}','{owner}','{project}',date_trunc('month',now() at time zone 'UTC')::date,
+              {1 if mode=="low-budget" else 300000},1,1,clock_timestamp()+interval '{'-1 minute' if mode=="expired" else '1 minute'}',
+              'openai-standard-global-responses-2026-12-12-v2',true,null,'{limit}','fixture');
+            """)
+            subprocess.run(["node","--experimental-strip-types",str(root/"scripts/step237-editorial-economics.mjs")],
+                           cwd=root,check=True,env={**os.environ,"STEP237_FIXTURE":json.dumps(
+                               dict(folder=folder,owner=owner,project=project,build=b,parent=parent,child=child,mode=mode))})
     finally:
         run("pg_ctl","-D",str(data),"-m","fast","-w","stop")
