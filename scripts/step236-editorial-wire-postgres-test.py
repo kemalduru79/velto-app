@@ -45,7 +45,7 @@ with tempfile.TemporaryDirectory(prefix="step236-pg-", dir="/tmp") as folder:
                   "20260822100000_stage_0_10b_creator_economics.sql"]:
             sql((root/"supabase/migrations"/f).read_text())
         sql((root/"docs/m2-creator-script-budget-v1.proposal.sql").read_text())
-        def fixture(n, eligible=True):
+        def fixture(n, eligible=True, issue=True):
             b = f"33333333-3333-4333-8333-{n:012d}"
             pv = "creator-script-build-editorial-proposal-v3"
             parent = sql(f"select velto_editorial_journal.operation_id('{b}','creator_editorial_proposal_v2',repeat('f',64),'{pv}')")
@@ -70,7 +70,8 @@ with tempfile.TemporaryDirectory(prefix="step236-pg-", dir="/tmp") as folder:
             child = sql(f"select velto_editorial_journal.operation_id('{b}','creator_editorial_proposal_attempt',velto_editorial_journal.hash_text('{binding}'),'{policy}')")
             args = f"'{owner}','{b}','{parent}','{child}'"
             request = f"select public.velto_creator_editorial_child_request_v1('{owner}','{b}','{parent}','{binding}','{child}',null)"
-            assert json.loads(sql(request))["created"]
+            if issue:
+                assert json.loads(sql(request))["created"]
             return args, child, request
         old = fixture(1)
         sql(f"set role service_role; select public.velto_creator_editorial_child_dispatch_v1({old[0]});")
@@ -111,19 +112,21 @@ with tempfile.TemporaryDirectory(prefix="step236-pg-", dir="/tmp") as folder:
             results = list(pool.map(race,[old_rpc,new_call(g)]))
         assert sum(x is not None for x in results)==1
         print("PASS actual PostgreSQL: old rows preserved, permissions, wrong scope, rollback, legacy/replay refusal, old/new concurrency")
-        for n, mode in enumerate(["success","expired","count-error","low-budget","unknown"], 10):
-            args, child, _ = fixture(n)
+        # An unresolved attempt fences the entire owner; exercise it last.
+        for n, mode in enumerate(["success","expired","count-error","low-budget","legacy","claim-lost","unknown"], 10):
+            args, child, _ = fixture(n, issue=False)
             b = f"33333333-3333-4333-8333-{n:012d}"
             parent = args.split(",")[2].strip("'")
             op = "creator_script_build_editorial_proposal"
-            limit = json.dumps({op:dict(model="gpt-6-luna",maxInputTokens=96000,maxOutputTokens=8192,maxCountRequests=1)})
+            limit = json.dumps({key:dict(model="gpt-6-luna",maxInputTokens=96000,maxOutputTokens=8192,maxCountRequests=1)
+                               for key in [op,"creator_script_build_claim_origin_adjudication"]})
             sql(f"""
             insert into velto_script_budget.owner_periods values
               ('{owner}',date_trunc('month',now() at time zone 'UTC')::date,3000000,96,58,'fixture')
               on conflict do nothing;
             insert into velto_script_budget.authorizations values
               ('{b}','{owner}','{project}',date_trunc('month',now() at time zone 'UTC')::date,
-              {1 if mode=="low-budget" else 300000},1,1,clock_timestamp()+interval '{'-1 minute' if mode=="expired" else '1 minute'}',
+              {1 if mode=="low-budget" else 300000},2,2,clock_timestamp()+interval '{'-1 minute' if mode=="expired" else '1 minute'}',
               'openai-standard-global-responses-2026-12-12-v2',true,null,'{limit}','fixture');
             """)
             subprocess.run(["node","--experimental-strip-types",str(root/"scripts/step237-editorial-economics.mjs")],
