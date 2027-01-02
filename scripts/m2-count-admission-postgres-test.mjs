@@ -91,7 +91,7 @@ const expiringCount = createCreatorResponsesInputCertifier(creatorScriptCountLed
   const result = await transport(body, options);
   await delay(Math.max(0, expiryReceipt.expiresAtMs - Date.now() + 100));
   return result;
-}, () => expiryReceipt?.issuedAtMs ?? Date.now());
+}, () => expiryReceipt?.issuedAtMs ?? Date.now(), () => 0);
 const expiredCheck = assert.rejects(expiringCount(expRequest), /CERTIFICATION_UNCONFIRMED/);
 
 const first = request(pilot, partition, "partition");
@@ -144,7 +144,9 @@ const interrupted = createCreatorResponsesInputCertifier(creatorScriptCountLedge
   uncertainDispatches++;
   throw new Error("provider response interrupted");
 });
-await assert.rejects(interrupted(ambiguous), /response interrupted/);
+await assert.rejects(interrupted(ambiguous), error =>
+  error.message === "CREATOR_RESPONSES_COUNT_INVALID_OR_EXPIRED" &&
+  error.diagnostics.countPhase === "PROVIDER_COUNT_ERROR");
 await assert.rejects(interrupted(ambiguous), deny);
 await assert.rejects(certifier(request(uncertain, coverage, "other")), deny);
 assert.equal(uncertainDispatches, 1);
@@ -155,7 +157,9 @@ const dbError = createCreatorResponsesInputCertifier(creatorScriptCountLedger(as
   await sql("SELECT 1/0;");
   assert.fail("Expected real database error");
 }), () => assert.fail("Database failure reached provider transport"));
-await assert.rejects(dbError(lost), /division by zero/);
+await assert.rejects(dbError(lost), error =>
+  error.message === "CREATOR_RESPONSES_COUNT_ADMISSION_UNCONFIRMED" &&
+  error.diagnostics.countPhase === "ADMISSION_RPC_OR_RECEIPT_ERROR");
 const lostClaim = createCreatorResponsesInputCertifier(creatorScriptCountLedger(adapter({ loseReceipt: true })),
   () => assert.fail("Lost admission reached provider transport"));
 await assert.rejects(lostClaim(lost), deny);
