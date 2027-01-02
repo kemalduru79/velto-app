@@ -63,7 +63,7 @@ export function decodePmcArchiveText(input: {
   const body = text.slice(endHeader);
   if (!text.startsWith("\nJOURNAL INFORMATION\n==============================\n") ||
       !header.includes("\nARTICLE INFORMATION\n==============================\n") ||
-      separator < 0 || !body.includes("\nReferences\n") || !body.includes("\nData availability\n")) {
+      separator < 0 || !body.includes("\nReferences\n") || !(["Data availability", "Data availability statement", "Data Availability Statement"].some(heading => body.includes("\n" + heading + "\n")))) {
     throw new Error("PMC_ARCHIVE_FULL_TEXT_INVALID");
   }
   if (field("PMCID") !== identity.pmcid || field("Article version") !== identity.version ||

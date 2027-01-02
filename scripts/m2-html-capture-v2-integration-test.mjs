@@ -15,6 +15,42 @@ const intentModule=await load(root+"/lib/research/creatorResearchIntent.ts");
 const sha=b=>createHash("sha256").update(b).digest("hex");
 let checks=0, network=0;
 const check=async(name,f)=>{await f();checks++;console.log("PASS:",name);};
+
+// Strict PMC section-heading aliases used by published Frontiers text archives.
+const pmcUrl="https://pmc-oa-opendata.s3.amazonaws.com/PMC123456.1/PMC123456.1.txt";
+const pmcDoi="10.1234/offline";
+const pmcParagraph="This complete paragraph is an offline fixture for the archived representation contract.";
+const pmcDocument=heading=>Buffer.from([
+  "\nJOURNAL INFORMATION\n==============================\nNLM Title Abbreviation: Fixture",
+  "Fixture Journal",
+  "Publisher: Fixture",
+  "ARTICLE INFORMATION\n==============================\nPMCID: PMC123456\nArticle version: 1\nDOI: "+pmcDoi,
+  "Fixture Article",
+  "License URL: https://creativecommons.org/licenses/by/4.0/"
+].join("\n\n")+"\n\u009f==============================\u009f\n\n"+pmcParagraph+"\n\n"+heading+"\n\nAvailability details.\n\nReferences\n\nReference details.\n");
+const pmcInput=downloaded=>({url:pmcUrl,downloaded,documentSha256:sha(downloaded),encoding:"identity",selection:{decodedSha256:sha(downloaded),doi:pmcDoi}});
+for(const heading of ["Data availability","Data availability statement","Data Availability Statement"]){
+  await check("PMC exact heading: "+heading,()=>{
+    const decoded=rep.decodePmcArchiveText(pmcInput(pmcDocument(heading)));
+    const from=decoded.text.indexOf(pmcParagraph);
+    assert.equal(rep.readPmcArchivePassage(decoded,from,from+pmcParagraph.length),pmcParagraph);
+  });
+}
+await check("PMC non-heading and missing heading fail closed",()=>{
+  for(const heading of ["Data availability statement notes","Data availability statement: see elsewhere","Unrelated heading"])
+    assert.throws(()=>rep.decodePmcArchiveText(pmcInput(pmcDocument(heading))),/PMC_ARCHIVE_FULL_TEXT_INVALID/);
+});
+await check("PMC identity, digest, license and passage validation unchanged",()=>{
+  const input=pmcInput(pmcDocument("Data Availability Statement"));
+  assert.throws(()=>rep.decodePmcArchiveText({...input,documentSha256:"0".repeat(64)}),/REQUIRED_SOURCE_DIGEST_MISMATCH/);
+  assert.throws(()=>rep.decodePmcArchiveText({...input,selection:{...input.selection,decodedSha256:"0".repeat(64)}}),/PMC_ARCHIVE_DECODED_DIGEST_MISMATCH/);
+  assert.throws(()=>rep.decodePmcArchiveText({...input,selection:{...input.selection,doi:"10.1234/wrong"}}),/PMC_ARCHIVE_IDENTITY_MISMATCH/);
+  const wrongLicense=Buffer.from(input.downloaded.toString().replace("licenses/by/4.0/","licenses/by-nc/4.0/"));
+  assert.throws(()=>rep.decodePmcArchiveText(pmcInput(wrongLicense)),/PMC_ARCHIVE_LICENSE_UNSUPPORTED/);
+  const decoded=rep.decodePmcArchiveText(input),from=decoded.text.indexOf(pmcParagraph);
+  assert.throws(()=>rep.readPmcArchivePassage(decoded,from+1,from+pmcParagraph.length),/REQUIRED_SOURCE_BLOCK_NOT_FOUND/);
+});
+
 const denied=async()=>{network++;throw Error("OFFLINE_NETWORK_DENIED");};
 globalThis.fetch=denied;
 const acquire=input=>acq.acquireRequiredOriginalSourcePassages({...input,resolve:denied,request:denied});
