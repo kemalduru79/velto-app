@@ -664,6 +664,7 @@ export async function executeCreatorScriptBuildEditorialProposalProvider(input: 
   value: CreatorScriptBuildEditorialExecutionInput;
   recovery: CreatorScriptBuildEditorialRecoveryContext;
   runJson?: typeof runOpenAIJson;
+  offlineSupportReference?: boolean;
 }) {
   const runJson = input.runJson || runOpenAIJson;
   // Isolate immutable authority from provider callbacks across both ordinals.
@@ -675,6 +676,7 @@ export async function executeCreatorScriptBuildEditorialProposalProvider(input: 
   const selectedValue = verifiedProposalInput(value);
   const boundSpans = value.verifiedEvidenceInventory === undefined ? null :
     new Map(selectedValue.candidateSpans.map(span => [span.spanId, span]));
+  const referenceWire = Boolean(input.offlineSupportReference && boundSpans);
   const originatingResearchSourceIds = boundSpans ? selectedValue.sources.filter(source =>
     classifyResearchSourceDirectness(source).directness === "primary").map(source => source.sourceId) : undefined;
   const originEligibility = originatingResearchSourceIds ? { originatingResearchSourceIds } : {};
@@ -704,7 +706,19 @@ export async function executeCreatorScriptBuildEditorialProposalProvider(input: 
     : selectedValue;
   const proposal = await input.recovery.runStep({ kind: "proposal", ordinal: 1,
     authority: value as unknown as CreatorScriptBuildJson, priorRejection: null }, async (operationId) => {
-    const response = await runJson({
+    const schema = editorialProposalSchema(selectedValue, proseSpanIds, [...unitsById.keys()], [...verifiedNotesById.keys()]);
+    if (referenceWire) {
+      const branches = schema.properties.items.items as {anyOf?: Array<{required:string[]; properties:Record<string,unknown>}>};
+      for (const branch of branches.anyOf ?? []) {
+        const old = branch.properties.supportingEvidence as {type:string; properties?: {spanId:unknown}}|undefined;
+        if (!old) continue;
+        delete branch.properties.supportingEvidence;
+        branch.properties.supportSpanId = old.properties?.spanId ?? {type:"null"};
+        branch.required = branch.required.map(k => k === "supportingEvidence" ? "supportSpanId" : k);
+        (branch.properties.evidenceSelections as {maxItems:number}).maxItems = MAX_EDITORIAL_PROPOSAL_V2_SELECTIONS_PER_ITEM;
+      }
+    }
+    const wireResponse = await runJson({
       ownerId: input.ownerId,
       projectId: input.projectId,
       operationType: "creator_script_build_editorial_proposal",
@@ -743,12 +757,16 @@ export async function executeCreatorScriptBuildEditorialProposalProvider(input: 
         "Prefer material counter-evidence, concrete demonstrations, and real uncertainty when grounded.",
         "Do not create canonical claim ids, evidence ids, or graph links.",
         "Return strict JSON only.",
-      ].join(" "),
+      ].map(line => referenceWire
+        ? line.startsWith("For each claim, select each source/span")
+          ? "Put each source/span and all its context in evidenceSelections once. supportSpanId references exactly one supports selection in that list."
+          : line.replaceAll("supportingEvidence", "supportSpanId")
+        : line).join(" "),
       user: { ...proposalEvidenceInput, ...originEligibility,
         proposalCapacity: { canonicalItems: MAX_EDITORIAL_PROPOSAL_V2_ITEMS, evidenceSelections: MAX_EDITORIAL_PROPOSAL_V2_SELECTIONS,
           selectionsPerItem: MAX_EDITORIAL_PROPOSAL_V2_SELECTIONS_PER_ITEM } },
       schemaName: "creator_script_build_editorial_proposal",
-      schema: editorialProposalSchema(selectedValue, proseSpanIds, [...unitsById.keys()], [...verifiedNotesById.keys()]),
+      schema,
       temperature: 0,
     });
     // Validate the provider's exact structural schema before persisting any content.
@@ -757,6 +775,26 @@ export async function executeCreatorScriptBuildEditorialProposalProvider(input: 
       !!v && typeof v === "object" && !Array.isArray(v) &&
       Object.keys(v).sort().join(",") === [...keys].sort().join(",");
     const nullable = (v: unknown) => v === null || typeof v === "string";
+    const response = referenceWire && wireResponse && Array.isArray(wireResponse.items) ? {
+      ...wireResponse, items: wireResponse.items.map((item:unknown) => {
+        if (exact(item, ["tableNoteSpanId"]) || exact(item, ["tableUnitIds"])) return item;
+        const invalid = () => new CreatorScriptBuildStageExecutionError({category:"MODEL_CONTRACT",
+          code:"CREATOR_SCRIPT_BUILD_EDITORIAL_PROPOSAL_INVALID",retryability:"NON_RETRYABLE"});
+        if (!exact(item, ["claim","supportSpanId","evidenceSelections"]) || !Array.isArray(item.evidenceSelections)) throw invalid();
+        const {claim,supportSpanId,evidenceSelections}=item;
+        if (supportSpanId === null) return {claim,supportingEvidence:null,evidenceSelections};
+        if (typeof supportSpanId !== "string" || !exact(claim,["text","claimType","propositionKind","origin"]) ||
+            !exact(claim.origin,["attributedEntity","referencedWork"])) throw invalid();
+        const selected=evidenceSelections.filter(s=>s?.spanId===supportSpanId);
+        const span=boundSpans?.get(supportSpanId);
+        const source=selectedValue.sources.find(s=>s.sourceId===span?.sourceId);
+        if (selected.length!==1 || !exact(selected[0],["spanId","stance","contextNote"]) ||
+            selected[0].stance!=="supports" || !source || !proseSpanIds.includes(supportSpanId) ||
+            (claim.origin.referencedWork !== null && claim.origin.referencedWork !== source.url)) throw invalid();
+        return {claim,supportingEvidence:{spanId:supportSpanId,contextNote:selected[0].contextNote},
+          evidenceSelections:evidenceSelections.filter(s=>s!==selected[0])};
+      }),
+    } : wireResponse;
     const selectionKeys = boundSpans ? ["spanId", "stance", "contextNote"] : ["sourceId", "spanId", "stance", "contextNote"];
     const structurallyValid = exact(response, boundSpans ? ["items", "unresolvedTopics"] : ["items"]) &&
       (!boundSpans || (Array.isArray(response.unresolvedTopics) && response.unresolvedTopics.length <= 12 &&
@@ -1543,6 +1581,7 @@ export function createCreatorScriptBuildProviderExecutors(input: {
   responsesBudget?: CreatorScriptBuildResponsesBudget;
   exaBudget?: CreatorExaBudget;
   legacyRefinementResearch?: true;
+  offlineSupportReference?: boolean;
 }): CreatorScriptBuildProviderExecutors {
   const runJson = (request: CreatorScriptBuildOpenAIRequest) => runOpenAIJson(request, input.responsesBudget);
   const researchProvider = (

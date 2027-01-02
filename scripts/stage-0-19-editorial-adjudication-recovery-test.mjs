@@ -257,7 +257,7 @@ test("replayed recoverable flag cannot authorize unrelated authority disagreemen
   assert.equal(restored.requests.length,0);
 });
 
-for(const mode of ["success","unknown","sdk-success","sdk-expired"]) test(`editorial dispatch through ${mode}`,async t=>{
+for(const mode of ["success","unknown","sdk-success","sdk-expired","sdk-reference"]) test(`editorial dispatch through ${mode}`,async t=>{
   const unknown=mode==="unknown";
   const useSdk=mode.startsWith("sdk-");
   const requests=[];
@@ -275,13 +275,20 @@ for(const mode of ["success","unknown","sdk-success","sdk-expired"]) test(`edito
     assert.equal(String(url),"https://api.openai.com/v1/responses");
     assert.equal(init.redirect,"error");
     const request=JSON.parse(init.body);
-    if(request.text.format.name==="creator_script_build_editorial_proposal"){
+    const proposal=request.text.format.name==="creator_script_build_editorial_proposal";
+    if(proposal && mode==="sdk-reference"){
+      const branch=request.text.format.schema.properties.items.items.anyOf[0];
+      assert.deepEqual(clone(branch.properties.supportSpanId.enum),["span"]);
+      assert.equal(Object.hasOwn(branch.properties,"supportingEvidence"),false);
+    }else if(proposal){
       assert.match(request.input[0].content,/each source\/span pair only once across supportingEvidence and evidenceSelections/);
       assert.match(request.input[0].content,/one contextNote on its sole selection/);
       assert.match(request.input[0].content,/Keep all other distinct passages needed to support the claim/);
     }
     requests.push({request});
-    const value=request.text.format.name==="creator_script_build_editorial_proposal"
+    const value=proposal && mode==="sdk-reference"
+      ?{items:[{claim,supportSpanId:"span",evidenceSelections:[{spanId:"span",stance:"supports",contextNote:"SDK context"}]}],unresolvedTopics:[]}
+      :proposal
       ?{items:[{claim,evidenceSelections:[{sourceId:"source",spanId:"span",stance:"supports",contextNote:null}]}]}
       :adjudication("world_state");
     return Response.json(responseFixture(request,value));
@@ -302,13 +309,16 @@ for(const mode of ["success","unknown","sdk-success","sdk-expired"]) test(`edito
   }};}
   const provider={};
   vm.runInNewContext(ts.transpileModule(fs.readFileSync("lib/creator/creatorScriptBuildProviders.server.ts","utf8"),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{
-    exports:provider,fetch:offlineFetch,process:{env:{OPENAI_API_KEY:"inert-test-only"}},require:name=>{
+    exports:provider,URL,fetch:offlineFetch,process:{env:{OPENAI_API_KEY:"inert-test-only"}},require:name=>{
       if(name === "./creatorScript.ts")return creatorScript;
       if(name === "node:crypto")return require(name);
       if(name === "openai")return {default:useSdk?OfflineOpenAI:FakeOpenAI};
       if(name === "./creatorScriptBuildProviderContract.ts")return contract;
       if(name === "./creatorScriptBuildResearchEditorialCoordinator.ts")return {CreatorScriptBuildStageExecutionError};
       if(name === "../research/claimEvidenceGraph.ts")return graph;
+      if(name === "../research/sourceAssessment.ts")return sourceAssessment;
+      if(name === "../research/orchestratedResearch.ts")return {canonicalResearchUrl};
+      if(name === "./creatorScriptBuildEditorialGrounding.ts")return editorialGrounding;
       if(name === "../research/editorialProposalV2.ts")return editorialProposal;
       if(name === "../research/canonicalEditorialGraphCompiler.ts")return editorialCompiler;
       if(name === "./creatorScriptBuildOpenAIBudget.ts")return responsesBudget;
@@ -317,6 +327,10 @@ for(const mode of ["success","unknown","sdk-success","sdk-expired"]) test(`edito
   });
   const h=setup();const recovery=createCreatorScriptBuildEditorialRecoveryContext({repository:h.repository,build:h.repository.build,parentOperationId: seedPendingEditorialParent(h.repository, "parent"),assertAuthority:async()=>{}}).context;
   const value={version:"0.19E2A-editorial-request-v1",topic:"memory",creatorProfile:{},sources:[{sourceId:"source"}],sourceResearchPurposes:{},candidateSpans:[{sourceId:"source",spanId:"span",text:"Memory contributes to identity.",evidenceSpecificity:"concrete_observation"}]};
+  if(mode==="sdk-reference"){
+    value.sources=[{...authorityFixture().graph.sources[0],sourceId:"source",url:"https://example.org/memory"}];
+    value.verifiedEvidenceInventory=[{spanId:"span",requiredSpanIds:[]}];
+  }
   const {budget,ledger}=budgetFixture({ownerId,projectId,buildId,ceiling:20_000,limits:Object.fromEntries([
     "creator_script_build_editorial_proposal","creator_script_build_claim_origin_adjudication",
   ].map(op=>[op,{model:LUNA,maxInputTokens:96_000,maxOutputTokens:TEST_OUTPUT_TOKENS}]))});
@@ -329,7 +343,7 @@ for(const mode of ["success","unknown","sdk-success","sdk-expired"]) test(`edito
       return {...held,dispatchBeforeMs:deadline};
     };
   }
-  const executors=provider.createCreatorScriptBuildProviderExecutors({ownerId,projectId,responsesBudget:budget});
+  const executors=provider.createCreatorScriptBuildProviderExecutors({ownerId,projectId,responsesBudget:budget,offlineSupportReference:mode==="sdk-reference"});
   const execute=()=>executors.executeEditorialProposal(value,recovery);
   if(mode==="sdk-expired"){
     await assert.rejects(execute());
@@ -338,8 +352,10 @@ for(const mode of ["success","unknown","sdk-success","sdk-expired"]) test(`edito
     assert.equal([...ledger.values()][0].settlement.reason,"CERTIFICATE_EXPIRED_BEFORE_SEND");
     return;
   }
-  if(mode==="sdk-success"){
-    assert.equal((await execute()).proposal.items[0].claim.propositionKind,"world_state");
+  if(mode==="sdk-success"||mode==="sdk-reference"){
+    const {proposal}=await execute();
+    assert.equal(proposal.items[0].claim.propositionKind,"world_state");
+    if(mode==="sdk-reference")assert.equal(proposal.items[0].evidenceSelections[0].contextNote,"SDK context");
     assert.equal(requests.length,2);
     assert.equal(ledger.size,2);
     return;
@@ -535,7 +551,7 @@ test("required document rejects institutional attribution first introduced by an
   assert.equal(h.requests.length, 2);
 });
 
-function evidenceBoundProposal(change = () => {}) {
+function evidenceBoundProposal(change = () => {}, referenceWire = false) {
   const h = setup();
   const recovery = createCreatorScriptBuildEditorialRecoveryContext({
     repository: h.repository, build: h.repository.build, parentOperationId: seedPendingEditorialParent(h.repository, "verified-inventory"),
@@ -558,7 +574,7 @@ function evidenceBoundProposal(change = () => {}) {
   change(response);
   const requests = [];
   const result = () => exports.executeCreatorScriptBuildEditorialProposalProvider({
-    ownerId, projectId, recovery,
+    ownerId, projectId, recovery, offlineSupportReference: referenceWire,
     value: { version: "0.19E2A-editorial-request-v1", topic: "Reduction schedules", creatorProfile: {},
       sources: [source, discovery], sourceResearchPurposes: { [source.sourceId]: ["primary_source"], [discovery.sourceId]: ["baseline"] },
       candidateSpans, verifiedEvidenceInventory: [
@@ -608,5 +624,38 @@ test("verified editorial proposal rejects forged, discovery and incomplete table
     const fixture = evidenceBoundProposal(alter);
     await assert.rejects(fixture.result(), /CREATOR_SCRIPT_BUILD_(?:VERIFIED_PROPOSAL_EVIDENCE_INVALID|EDITORIAL_PROPOSAL_INVALID)/u);
     assert.equal(fixture.requests.length, 1);
+  }
+});
+
+function toSupportReference(draft) {
+  const item=draft.items[0];
+  const {supportingEvidence}=item;
+  delete item.supportingEvidence;
+  item.supportSpanId=supportingEvidence.spanId;
+  item.evidenceSelections.push({...supportingEvidence,stance:"supports"});
+}
+
+test("offline reference wire preserves the exact canonical prose proposal and schema owner", async () => {
+  const legacy=evidenceBoundProposal();
+  const revised=evidenceBoundProposal(toSupportReference,true);
+  assert.deepEqual(clone((await revised.result()).proposal),clone((await legacy.result()).proposal));
+  const branch=revised.requests[0].schema.properties.items.items.anyOf[0];
+  assert.deepEqual(branch.properties.supportSpanId.enum,["schedule","footnote"]);
+  assert.equal(Object.hasOwn(branch.properties,"supportingEvidence"),false);
+  assert(branch.required.includes("supportSpanId"));
+});
+
+test("offline reference wire rejects missing, unknown, duplicated and non-support references before adjudication", async () => {
+  for(const change of [
+    item=>{delete item.supportSpanId;},
+    item=>{item.supportSpanId="unknown";},
+    item=>{item.supportSpanId=null;},
+    item=>{item.evidenceSelections.at(-1).stance="contextualizes";},
+    item=>{item.evidenceSelections.push({...item.evidenceSelections.at(-1),contextNote:"different"});},
+    item=>{item.claim.origin.referencedWork="https://example.org/other";},
+  ]){
+    const f=evidenceBoundProposal(draft=>{toSupportReference(draft);change(draft.items[0]);},true);
+    await assert.rejects(f.result(),/CREATOR_SCRIPT_BUILD_(?:VERIFIED_PROPOSAL_EVIDENCE_INVALID|EDITORIAL_PROPOSAL_INVALID)/u);
+    assert.equal(f.requests.length,1);
   }
 });

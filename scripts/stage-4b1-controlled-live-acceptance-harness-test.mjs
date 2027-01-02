@@ -461,7 +461,8 @@ const { MATERIAL_GROUNDING_POLICY, createEditorialMaterialCoverage, materializeE
   });
   let units;
   const unitId = column => `table-unit:${pair.evidenceId}:0:${column}`;
-  const propose = (items, calls, inventory=verifiedEvidenceInventory) => executeCreatorScriptBuildEditorialProposalProvider({
+  const propose = (items, calls, inventory=verifiedEvidenceInventory, offlineSupportReference=false) => executeCreatorScriptBuildEditorialProposalProvider({
+    offlineSupportReference,
     ownerId: "table-owner", projectId: "table-project",
     value: { topic: "Schedule", creatorProfile: {}, sourceResearchPurposes: {}, sources, candidateSpans, verifiedEvidenceInventory:inventory },
     recovery: { buildId:"synthetic-build",runStep: (_step, closure) => closure("synthetic-proposal") },
@@ -499,6 +500,9 @@ const { MATERIAL_GROUNDING_POLICY, createEditorialMaterialCoverage, materializeE
     },
   });
   const admitted=await propose([0,2,4].map(column=>({tableUnitIds:[unitId(column)]})),[]);
+  const tableAndNote=[{tableUnitIds:[unitId(0)]},{tableNoteSpanId:note.evidenceId}];
+  assert.deepEqual((await propose(tableAndNote,[],verifiedEvidenceInventory,true)).proposal,
+    (await propose(tableAndNote,[])).proposal);
   const legacyGrouped=await propose([{tableUnitIds:[unitId(0),unitId(2),unitId(4)]}],[]);
   assert.deepEqual(legacyGrouped.proposal, admitted.proposal);
   assert.deepEqual(admitted.proposal.items.map(({claim})=>claim.text),[0,2,4].map(column=>units.find(unit=>unit.id===unitId(column)).text));
